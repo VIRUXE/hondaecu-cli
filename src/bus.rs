@@ -259,6 +259,22 @@ pub const PORT4: usize = 4;
 /// and the NMI handler at 0x004E polls it before entering STOP mode -- so a
 /// high level means "power is going away, shut down". Low = running.
 pub const P4_RUN_SENSE: u8 = 1;
+/// P4.6 (TRNS2, MCU pin 52): the injector test circuit. Bomarc sheet 7: R93,
+/// 10 kohm, pulls the pin up to +5 V, and two DTC114 transistors (Q43, Q44)
+/// can pull it down. Their bases are fed only through 100 pF capacitors
+/// (C56..C59) from the four injector sense nodes and clamped by the S235
+/// diode pair, so they conduct only for the instant an injector's node
+/// steps: the pin rests high and dips for well under a microsecond as an
+/// injector opens (the falling edge TRNS2 latches). ROM 230 also reads the
+/// level (0x108B, 0x450F); on this board it reads high.
+pub const P28_P4_INJECTOR_MONITOR: u8 = 6;
+/// Levels of P4.4..P4.7, the transition-detector inputs, while no edge is
+/// on them. P4.6 is high as above; P4.4 (CYP), P4.5 (ignition monitor) and
+/// P4.7 (heartbeat from the MSM6434 through R53) are taken high as well:
+/// each is read by its falling edges, and nothing in ROM 230 reads their
+/// level. Before the port read honoured these pins the ROM saw its own latch
+/// there (F7h, 0x22E5), which is high too, so no earlier run changes.
+pub const P28_P4_TRANSITION_PINS_AT_REST: u8 = 0xF0;
 
 pub const SFR_TM0: u16  = 0x30;
 pub const SFR_TMR0: u16 = 0x32;
@@ -713,9 +729,10 @@ impl Bus {
             radiator_fan_active: false,
             purge_solenoid_active: false,
             pwm_active: [false; 2],
-            // All external inputs idle low. In particular P4.1 low means the
-            // ECU is powered and should run; high sends it to STOP mode.
-            port_pins: [0; 5],
+            // External inputs idle low but for the transition-detector pins
+            // P4.4..P4.7 (`P28_P4_TRANSITION_PINS_AT_REST`). P4.1 low means
+            // the ECU is powered and should run; high sends it to STOP mode.
+            port_pins: [0, 0, 0, 0, P28_P4_TRANSITION_PINS_AT_REST],
             p28_input_port: P28_INPUT_ACTIVE_LOW,
             ppi: {
                 let mut ppi = Ppi82c55::new();
@@ -1104,7 +1121,15 @@ impl Bus {
         for bit in 0..8 {
             let m = 1u8 << bit;
             let level = if sf_bits & m != 0 {
-                self.secondary_fn_level(port, bit).unwrap_or(latch & m != 0)
+                match self.secondary_fn_level(port, bit) {
+                    Some(level) => level,
+                    // A transition detector only listens to its pin: an
+                    // input read gives the pin's level, as for a plain input.
+                    // Reading the latch here made ROM 230's level check of
+                    // P4.6 at 0x450F see its own F7h from 0x22E5.
+                    None if port == PORT4 && bit >= 4 && dir & m == 0 => pins & m != 0,
+                    None => latch & m != 0,
+                }
             } else if dir & m != 0 {
                 latch & m != 0
             } else {
@@ -2106,6 +2131,22 @@ mod tests {
         assert_eq!(bus.uart.log.len(), 1);
         assert_eq!((bus.uart.log[0].at, bus.uart.log[0].byte), (5280, 0x5A));
         assert_eq!(bus.read_data_u8(SFR_SRBUF), 0x5A);
+    }
+
+    #[test]
+    fn a_transition_detector_pin_reads_its_level_not_the_latch() {
+        // ROM 230's init: latch F7h (0x22E5), P4IO = 0Dh, P4SF = FCh.
+        let mut bus = Bus::new();
+        bus.write_data_u8(SFR_P4, 0xF7);
+        bus.write_data_u8(SFR_P4IO, 0x0D);
+        bus.write_data_u8(SFR_P4SF, 0xFC);
+        // At rest the board holds P4.4..P4.7 high (R93 on P4.6).
+        assert_eq!(bus.read_data_u8(SFR_P4) & 0xF0, 0xF0);
+        // A board that pulls P4.6 low is read low although the latch is 1.
+        bus.port_pins[PORT4] &= !(1 << P28_P4_INJECTOR_MONITOR);
+        assert_eq!(bus.read_data_u8(SFR_P4) & 0x40, 0);
+        // Output bits still read their latch, and P4.1 its pin.
+        assert_eq!(bus.read_data_u8(SFR_P4) & 0x03, 0x01);
     }
 
     /// Put the ports and timer 0 in the state the P28 ROM's init leaves them.

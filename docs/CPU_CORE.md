@@ -1054,8 +1054,17 @@ The schematic shows every one of these paths:
   that line feeds MCU pin 51, P4.5;
 - injectors (sheets 6, 7): a DTC144 on each injector's low side, combined
   through a diode pack and a DTC114 into MCU pin 52, P4.6. The combining
-  stage pulls the line low when an injector conducts, which is the falling
-  edge the model generates;
+  stage pulls the line low when an injector starts to conduct, which is the
+  falling edge the model generates. Sheet 7 in detail: R93 (10 kohm) holds
+  pin 52 at +5 V, and the two DTC114s (Q43, Q44) that pull it down take
+  their bases only through 100 pF capacitors (C56..C59) from the four
+  injector sense nodes, clamped by the S235 pair. So the pull-down lasts the
+  microsecond or two of the capacitor's charge as a node steps up, and the
+  pin's level is high the rest of the time. The ROM reads that level too
+  (0x108B; 0x450F, which sets `21Ah.6` only on a low): since the port read
+  gives a transition-detector pin its level rather than the latch, the model
+  reads it high (`P28_P4_INJECTOR_MONITOR`), as the board holds it, so
+  `21Ah.6` stays clear on the P28 board;
 - heartbeat (sheet 6): MCU pin 53, P4.7, is tied through R53 (2.2 kohm) to
   pin 22, P8.2, of U2, the MSM6434 second MCU, and to the ASIC. So it is the
   backup MCU showing it is alive. What it sends is not known; the modeled
