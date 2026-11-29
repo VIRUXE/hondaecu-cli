@@ -103,6 +103,59 @@ pub fn open_serial(name: &str) -> Result<Box<dyn Port>> {
     Ok(Box::new(SerialPort { inner: port }))
 }
 
+/// A device reached over TCP, such as `hondaecu-cli moates serve --tcp`.
+/// Baud changes have nothing to change; the bytes are the serial line's.
+struct TcpPort {
+    stream: std::net::TcpStream,
+}
+
+impl Port for TcpPort {
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.stream.write_all(buf)?;
+        self.stream.flush()
+    }
+
+    fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        self.stream.read_exact(buf).map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock => io::Error::new(io::ErrorKind::TimedOut, error.to_string()),
+            _ => error,
+        })
+    }
+
+    fn set_baud(&mut self, _baud: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+    }
+
+    fn discard_input(&mut self) -> io::Result<()> {
+        self.stream.set_nonblocking(true)?;
+        let mut sink = [0u8; 4096];
+        let drained = loop {
+            match self.stream.read(&mut sink) {
+                Ok(0) => break Ok(()),
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break Ok(()),
+                Err(error) => break Err(error),
+            }
+        };
+        self.stream.set_nonblocking(false)?;
+        drained
+    }
+}
+
+/// Connect to `address` (`host:port`, or a bare port on this computer).
+pub fn open_tcp(address: &str) -> Result<Box<dyn Port>> {
+    let address = super::serve::tcp_address(address);
+    let stream = std::net::TcpStream::connect(&address)
+        .map_err(|error| Error::usage(format!("cannot connect to {address}: {error}")))?;
+    stream.set_nodelay(true).map_err(io_to_error)?;
+    stream.set_read_timeout(Some(IDENTIFY_TIMEOUT)).map_err(io_to_error)?;
+    Ok(Box::new(TcpPort { stream }))
+}
+
 /// One FTDI serial device, as `list` prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedPort {

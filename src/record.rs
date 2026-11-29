@@ -443,6 +443,23 @@ impl TableReads {
     }
 }
 
+/// Put the engine and switches where `leg` has them `progress` (0 to 1) of
+/// the way through it, and the sensors on the bus.
+pub fn set_inputs(bench: &mut Bench, setup: &Setup, leg: &Leg, progress: f64) {
+    let at = |range: (f64, f64)| range.0 + (range.1 - range.0) * progress;
+    let engine = &mut bench.engine;
+    engine.rpm = at(leg.rpm);
+    engine.map_kpa = at(leg.map_kpa);
+    engine.tps_pct = at(leg.tps_pct);
+    engine.ect_celsius = at(leg.ect_celsius);
+    engine.iat_celsius = at(leg.iat_celsius);
+    engine.vbatt_volts = at(leg.vbatt_volts);
+    engine.o2_volts = at(leg.o2_volts);
+    engine.speed_kmh = at(leg.speed_kmh);
+    bench.engine.sync_sensors_to_bus(&mut bench.bus);
+    apply_switches(&mut bench.bus, setup, &leg.switches);
+}
+
 /// Run `legs` on a freshly built `bench` wired as `setup`, writing one line
 /// per slice to `out` and the per-leg `reports` that were asked for. A leg
 /// the ROM stops in is cut short there and ends the recording.
@@ -498,19 +515,7 @@ pub fn record(
         let line_from = bench.bus.uart.log.len();
         bench.bus.uart.send(&leg.serial);
         for slice in 0..slices {
-            let progress = slice as f64 / slices as f64;
-            let at = |range: (f64, f64)| range.0 + (range.1 - range.0) * progress;
-            let engine = &mut bench.engine;
-            engine.rpm = at(leg.rpm);
-            engine.map_kpa = at(leg.map_kpa);
-            engine.tps_pct = at(leg.tps_pct);
-            engine.ect_celsius = at(leg.ect_celsius);
-            engine.iat_celsius = at(leg.iat_celsius);
-            engine.vbatt_volts = at(leg.vbatt_volts);
-            engine.o2_volts = at(leg.o2_volts);
-            engine.speed_kmh = at(leg.speed_kmh);
-            bench.engine.sync_sensors_to_bus(&mut bench.bus);
-            apply_switches(&mut bench.bus, setup, &leg.switches);
+            set_inputs(bench, setup, leg, slice as f64 / slices as f64);
 
             // After every instruction: `cpu.pc` is the one about to run.
             let running = bench.run_observed(SLICE_SECONDS, |b| {

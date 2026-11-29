@@ -65,7 +65,7 @@ fn print_usage() {
     println!("      modes: ramwatch <a,..> | pcwatch <p,..> | pccount <p,..> | pchist [n] | snap <lo> <hi> | exec <lo> <hi> | injcount");
     println!("  hondaecu-cli moates <command> [options]                   Talk to a Moates Ostrich, Demon or Burn1/Burn2 on its USB port");
     println!("      commands: list | id | read | write | verify | bank get|set | burn read|write|verify|erase|blank");
-    println!("                | demon log | vendor [set]   (`hondaecu-cli moates --help` lists the options)");
+    println!("                | demon log | vendor [set] | serve <rom.bin>   (`hondaecu-cli moates --help` lists the options)");
     println!("  hondaecu-cli --version                                    Print the version");
     println!();
     println!("Presets for 'replay': dyno-pull, overrun-decel, accel-stomp, drag-pass, launch-control-2step, error-map-failure, error-ect-overheat, cold-start");

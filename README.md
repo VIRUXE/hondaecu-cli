@@ -836,6 +836,14 @@ With one Moates device plugged in, no port needs naming; `--port COM3` (or
 `hondaecu-cli moates --help` lists the commands, and `--help` after any of
 them its options.
 
+`hondaecu-cli moates serve my-rom.bin --port COM11` goes the other way: it
+is an Ostrich 2.0 with the emulated ECU running behind it, so a tuning
+program that talks to an Ostrich (TunerPro RT, or `hondaecu-cli moates`
+itself, also over `--tcp`) reads and writes the ROM while the engine idles,
+and a change takes effect at the next instruction. A serial program needs a
+virtual COM port pair such as com0com between the two; see "Emulated
+Ostrich" in [`docs/MOATES.md`](docs/MOATES.md).
+
 This part has not yet been run against a device: its tests drive an
 in-memory port. [`docs/MOATES.md`](docs/MOATES.md) has every command, the
 chips, a bench checklist and how to report what a device did;

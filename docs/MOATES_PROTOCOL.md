@@ -12,7 +12,7 @@ A fetch of that zip on 2026-11-28 returned Cloudflare HTTP 522 (origin timeout).
 - Burn1/Burn2 chip commands and the `S 00 S` speed-up: <https://github.com/keith-daigle/moates>
 - `VV` family bytes, the `S, 7` speed-up, and vendor set/reset: what eCtune sends to the same devices
 
-The spreadsheet is not in this repository either. 27C type bytes and the Ostrich 2 address-trace command stay unimplemented until that sheet, or a hardware report, names them.
+The spreadsheet is not in this repository. A copy of the same v19 sheet is in the ostrich2 repository above, as `docs/Moates Hardware Protocols v19.xls`; its Ostrich 2.0 page is what the device side below follows where the clients are silent. It names no 27C128/256/512 type bytes for the burners, so those stay out, and the Ostrich 2 address trace stays out too.
 
 ## `VV`
 
@@ -119,6 +119,39 @@ mask `0x0F`, baud divisor `0x17` (38400 in the vendor example), `0x00`, `0x05`, 
 The vendor page shows a longer example whose last byte is `0x1F`. The sum of the bytes before it is `0xCB`, so that blob is not an 8-bit-sum frame and this program does not send it. `--setup` is how a real table is passed. The checksum is added here.
 
 `d` (`0x64`) asks for one packet. The reply is the raw bytes, with no checksum. `--length` says how many to read. Honda channel numbers are not decoded.
+
+## Device side
+
+`hondaecu-cli moates serve` answers these frames as an Ostrich 2.0 (`src/moates/device.rs`; the command is in [MOATES.md](MOATES.md), "Emulated Ostrich"). Every frame but `VV` ends in the 8-bit sum of the bytes before it; a frame whose sum is wrong is answered `?` and changes nothing. `?` is the sheet's reply for "failed checksum, failed command execution, or other failure".
+
+| Frame | Answer |
+| --- | --- |
+| `V V` | `14 04 4F`: major 20 (Ostrich 2.0), minor 4, id `O` |
+| `S 00 cs` | `O`, then the line runs at 921600 |
+| `S 07 cs` | `O`, then 115200. The `O` goes at the old baud, as the sheet says. Any other code: `?` |
+| `B R n cs`, `B E n cs`, `B S n cs` | `O` for n 0 to 8 (I/O, emulation, saved emulation bank); `?` above 8 |
+| `B R R cs`, `B E R cs`, `B E S cs` | the I/O, emulation, saved emulation bank, one byte |
+| `R n MSB LSB cs` | n bytes (0 is 256) from `MSB:LSB` in the I/O bank, then their sum |
+| `W n MSB LSB data cs` | `O`; n bytes (0 is 256) into the I/O bank at `MSB:LSB` |
+| `Z R n MMSB MSB cs` | n pages of 256 (0 is 256 pages, 64 KiB), then their sum |
+| `Z W n MMSB MSB data cs` | `O`; n pages (0 is 256) written. The sum covers the header and the data |
+| `N S cs` | vendor, eight serial bytes (`EMULATED`, `45 4D 55 4C 41 54 45 44`), their sum. Vendor 0 at start |
+| `N vendor serial[8] cs` | `O` and the new vendor when the serial is the device's; `?` otherwise |
+| anything else | `?`, and the bytes that came with it are dropped |
+
+Addresses. An `R`, `W`, `ZR` or `ZW` address is an offset in the I/O bank's 64 KiB and wraps inside it. `MMSB` counts only while the I/O bank is 8: then the address is `(MMSB & 7) << 16 | MSB << 8` over the whole 512 KiB. That is the sheet's "The MMSB value will only be taken into account when the bank response of a 'B'+'R'+'R'+ CS = 8".
+
+What the ECU reads. A 28-pin 27C256 socket sees the top 32 KiB of the emulation bank: ROM address `a` is memory `bank * 0x10000 + 0x8000 + a`. The sheet: "if you upload a 32k file, upload it from 8000-FFFF". Emulation bank 8 presents the full 4 Mbit to a socket that has the address lines for it; a 28-pin socket has no A16 to A18, and this device takes them as low, so bank 8 shows bank 0's top half.
+
+Framing. A frame can arrive in any number of pieces and is answered once it is whole. A frame that stops arriving for 0.5 s is dropped. An unknown first byte, or `B` or `Z` followed by a byte no frame has there, is answered with one `?` and everything buffered with it is dropped: the device cannot tell where an unknown frame ends.
+
+Choices the sources leave open:
+
+- `B S n` sets only the saved bank. The sheet's wording ("make it persistent") could also mean the live one; the clients send `B E n` as well, so they see no difference.
+- `N S` followed by anything is a vendor read. The sheet's vendor change, `N` + vendor + serial, would begin the same way for vendor `53h`; that vendor cannot be set here.
+- The serial-number change (`N n` plus eight bytes) is refused: the sheet's wording does not say what the device answers, and nothing this program talks to sends it. It answers `?`.
+- The sheet also lists `r`, `w` and `X` block frames, forms of `R`, `W`, `ZR` and `ZW` encrypted with randomizer bytes, and the address-trace frame `T`. No client this program was checked against sends them, and they are answered `?`.
+- The baud of a real serial line is set when the speed-up says so. On a TCP socket and on a virtual COM pair the baud changes nothing.
 
 ## Left out on purpose
 
