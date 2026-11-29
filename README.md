@@ -1133,5 +1133,4 @@ hondaecu-cli/
 ## License
 
 This is free and unencumbered software released into the public domain under
-[The Unlicense](LICENSE), except `src/moates/`, which came from moates-cli and
-stays under its [BSD 3-Clause License](src/moates/LICENSE).
+[The Unlicense](LICENSE).

@@ -39,9 +39,8 @@ fn iat_volts(celsius: f64) -> f64 {
 
 /// Stock Honda OBD1 coolant sensor, (deg C, volts at the ECU).
 ///
-/// Source: eCtune's `temperatureSensorCurve` (`ectune-cobrartp`,
-/// `source/eCtuneBin/Calibration.cs`), which gives deg C for each 8-bit ECU
-/// reading 00h..FFh and which eCtune applies to both ECT and IAT. Every 16th
+/// Source: the temperature eCtune shows for each 8-bit ECU reading 00h..FFh,
+/// which it uses for both ECT and IAT. Every 16th
 /// byte is kept (one-byte error at most against the full curve); its volts
 /// are the middle of that byte's ADC bin, `(4 b + 2) / 1023 * 5`.
 ///
