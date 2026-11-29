@@ -5,6 +5,7 @@
 mod car;
 mod check;
 mod wiring;
+mod gearbox;
 mod cpu;
 mod bus;
 mod uart;

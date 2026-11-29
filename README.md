@@ -1063,8 +1063,8 @@ hondaecu-cli/
 ├── README.md
 ├── LICENSE
 ├── .cargo/config.toml   # default ROM paths for the opt-in tests, the `test-rom` alias
-├── docs/                # CHECK.md, RECORD.md, SERIAL.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md,
-│   │                    # MOATES.md, MOATES_PROTOCOL.md
+├── docs/                # CHECK.md, RECORD.md, SERIAL.md, GEARBOX.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md,
+│   │                    # P28_ARCHITECTURE.md, MOATES.md, MOATES_PROTOCOL.md
 │   └── img/             # README screenshots and the captures they are drawn from
 ├── tests/fixtures/      # p28_dasm662.tsv, the decoder ground truth
 ├── tools/
@@ -1075,6 +1075,7 @@ hondaecu-cli/
     ├── check.rs         # `check`: arguments, questions, car file, output
     ├── car.rs           # the car: settings, presets, car-file format
     ├── wiring.rs        # applies a car to the board model
+    ├── gearbox.rs       # the A/T controller's shift lines (`shift` in a drive)
     ├── knock.rs         # the P30 box's knock board on FC1
     ├── bench.rs         # the ECU box on a bench: run log, settling, lamp edges
     ├── script.rs        # the fixed driving script and what it observes
@@ -1123,6 +1124,10 @@ hondaecu-cli/
   what the scripted inputs present to the ROM, the RAM summary.
 - [`docs/SERIAL.md`](docs/SERIAL.md): the serial port model, ROM 230's tester
   protocol, and a request answered on the modelled box.
+- [`docs/GEARBOX.md`](docs/GEARBOX.md): the automatic's D4 and D3 lines,
+  what a P28-type ROM with its A/T controller option does with them during a
+  shift, the `shift` drive setting, and ROM 304's torque reduction tables
+  read and moving the spark.
 - [`docs/SCENARIOS.md`](docs/SCENARIOS.md): `replay` presets and CSV inputs,
   and the line between an injected condition and what the ROM did.
 - [`docs/CPU_CORE.md`](docs/CPU_CORE.md): the MSM66207 core: decoding,

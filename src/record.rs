@@ -14,6 +14,7 @@ use crate::bus::{CPU_HZ, RAM_SIZE};
 use crate::car::Setup;
 use crate::check;
 use crate::engine::EngineState;
+use crate::gearbox;
 use crate::ppi82c55::{PORT_B, PORT_C};
 use crate::script::{self, SLICE_SECONDS};
 use crate::wiring::{apply_engine, apply_static, apply_switches, Switches};
@@ -35,8 +36,9 @@ Usage: hondaecu-cli record <rom.bin> <out.csv> [options]
   --set key=value                    as for check; may be repeated
 A drive file has one leg per line: name; seconds; settings. A setting is input=value or
 input=from..to (rpm, map, tps, ect, iat, vbatt, o2, speed) or a switch (starter, ac, in_gear, d3,
-brake, service_connector) or serial=<hex bytes> (comma separated, a..b for a run of bytes),
-sent to the ECU's serial port at the start of the leg. rpm and map are required; see docs/RECORD.md.
+brake, service_connector) or shift (an A/T controller signals a shift at the start of the leg)
+or serial=<hex bytes> (comma separated, a..b for a run of bytes), sent to the ECU's serial port
+at the start of the leg. rpm and map are required; see docs/RECORD.md and docs/GEARBOX.md.
 Exit status: 0 recorded, 1 the ROM stopped executing, 2 bad command line or unreadable file.";
 
 /// One stretch of a drive. Every input runs from its first value to its
@@ -56,6 +58,9 @@ pub struct Leg {
     pub switches: Switches,
     /// Bytes a tester puts on the serial line at the start of the leg.
     pub serial: Vec<u8>,
+    /// An A/T controller signals a shift on the D4 and D3 lines at the start
+    /// of the leg (`gearbox::shift_lines`).
+    pub shift: bool,
 }
 
 impl Leg {
@@ -79,6 +84,7 @@ impl Leg {
             speed_kmh: still(0.0),
             switches: Switches::default(),
             serial: Vec::new(),
+            shift: false,
         }
     }
 }
@@ -167,6 +173,7 @@ pub fn parse_drive(text: &str) -> Result<Vec<Leg>, String> {
                     "d3" => leg.switches.d3 = true,
                     "brake" => leg.switches.brake = true,
                     "service_connector" => leg.switches.service_connector = true,
+                    "shift" => leg.shift = true,
                     other => return Err(bad(format!("unknown switch \"{other}\""))),
                 }
                 continue;
@@ -459,6 +466,9 @@ pub fn set_inputs(bench: &mut Bench, setup: &Setup, leg: &Leg, progress: f64) {
     engine.speed_kmh = at(leg.speed_kmh);
     bench.engine.sync_sensors_to_bus(&mut bench.bus);
     apply_switches(&mut bench.bus, setup, &leg.switches);
+    if leg.shift {
+        gearbox::apply_shift_lines(&mut bench.bus, setup, gearbox::shift_lines(progress * leg.seconds));
+    }
 }
 
 /// Run `legs` on a freshly built `bench` wired as `setup`, writing one line
@@ -815,6 +825,28 @@ mod tests {
         assert_eq!((sweep.rpm, sweep.speed_kmh), ((2000.0, 9000.0), (0.0, 100.0)));
         assert_eq!((sweep.ect_celsius, sweep.vbatt_volts), ((88.0, 88.0), (11.5, 11.5)));
         assert!(sweep.switches.in_gear && !sweep.switches.starter);
+    }
+
+    #[test]
+    fn shift_is_a_leg_setting_that_puts_the_shift_lines_on_the_latch() {
+        use crate::bus::{P28_IN_AT_GEAR_DRIVE_3, P28_IN_AT_GEAR_DRIVE_4, P28_IN_AT_GEAR_POSITION};
+        let legs = parse_drive("shift; 2; rpm=2500 map=60 speed=50 in_gear shift\ncruise; 2; rpm=2500 map=60 in_gear").unwrap();
+        assert!(legs[0].shift && legs[0].switches.in_gear);
+        assert!(!legs[1].shift);
+
+        let setup = Setup::preset("stock-p28-automatic").unwrap();
+        let mut bench = Bench::new(&vec![0xFF; 32768]);
+        let lines = |bench: &mut Bench, leg: &Leg, t: f64| {
+            set_inputs(bench, &setup, leg, t / leg.seconds);
+            bench.bus.p28_input_port & (P28_IN_AT_GEAR_POSITION | P28_IN_AT_GEAR_DRIVE_3 | P28_IN_AT_GEAR_DRIVE_4)
+        };
+        assert_eq!(lines(&mut bench, &legs[0], 0.0), 0);
+        assert_eq!(lines(&mut bench, &legs[0], gearbox::ARM_SECONDS), P28_IN_AT_GEAR_DRIVE_3);
+        let recover = gearbox::ARM_SECONDS + gearbox::REDUCE_SECONDS;
+        assert_eq!(lines(&mut bench, &legs[0], recover), P28_IN_AT_GEAR_DRIVE_3 | P28_IN_AT_GEAR_DRIVE_4);
+        // Over: the selector, in D4, has the lines again.
+        assert_eq!(lines(&mut bench, &legs[0], 1.5), P28_IN_AT_GEAR_DRIVE_4);
+        assert_eq!(lines(&mut bench, &legs[1], 0.0), P28_IN_AT_GEAR_DRIVE_4);
     }
 
     #[test]
