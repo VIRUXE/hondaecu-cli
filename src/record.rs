@@ -24,6 +24,9 @@ Usage: hondaecu-cli record <rom.bin> <out.csv> [options]
   --ram <a,b,c-d>                    also record these RAM bytes (hex addresses and ranges)
   --ram-summary <file>               also write, for every leg, the least, greatest, mean and last value of every RAM byte
   --pc-summary <file>                also write, for every leg, how many times each instruction ran
+  --table-reads <file>               also write, for every leg, which instruction read which byte of the
+                                     table range, how often, and the RAM byte first written after the read
+  --table-range <lo-hi>              the addresses --table-reads watches (hex); default 6000-7FFF
   --ecu p28|p30                      as for check
   --board-gearbox manual|automatic   as for check
   --car <preset|file>                as for check
@@ -286,6 +289,121 @@ pub struct Reports<'a> {
     pub ram_summary: Option<&'a mut dyn Write>,
     /// How many times each instruction ran.
     pub pc_summary: Option<&'a mut dyn Write>,
+    /// Which instruction read which byte of `table_range`, and where the value went.
+    pub table_reads: Option<&'a mut dyn Write>,
+    /// The code-space addresses `table_reads` watches, both ends included.
+    pub table_range: (u16, u16),
+}
+
+/// How many instructions after a table read a RAM write still counts as the
+/// place the value went: a lookup routine returns its result within this many.
+const STORE_WINDOW: u32 = 24;
+
+/// The table reads of one leg: (instruction, byte read) -> (times, RAM byte
+/// the value went to -> times).
+#[derive(Default)]
+struct TableReads {
+    seen: std::collections::BTreeMap<(u16, u16), (u64, std::collections::BTreeMap<u16, u64>)>,
+    pending: Option<Pending>,
+}
+
+/// A read whose destination is not known yet.
+struct Pending {
+    key: (u16, u16),
+    /// The stack pointer at the read: a table is mostly read inside a lookup
+    /// routine, and its result is stored by the caller once the routine has
+    /// returned, with the stack pointer above this.
+    ssp: u16,
+    /// The first RAM write at the same stack depth: the destination of a read
+    /// made by the caller itself, used if no write follows a return.
+    same_depth: Option<u16>,
+    /// The stack pointer once the routine that made the read has returned.
+    caller: Option<u16>,
+    age: u32,
+}
+
+impl TableReads {
+    /// Account for the accesses of the instruction at `pc`, which just ran;
+    /// `ssp` is the stack pointer it ran with (sampled before it: an interrupt
+    /// taken in the same step would otherwise lend it the interrupt's depth). Instruction fetches (within 8
+    /// bytes of `pc`) and the second byte of a word read are not counted as
+    /// reads; writes to the register bank, to the live pointing registers (X1,
+    /// X2, DP, USP: 8 bytes at 80h + 8 x SCB, which stepping through a table
+    /// writes) and to the stack are not counted as the place a value went.
+    fn instruction(&mut self, pc: u16, bus: &mut crate::bus::Bus, range: (u16, u16), bank: u16, pointers: u16, ssp: u16) {
+        let Some(log) = bus.access.as_deref_mut() else { return };
+        let code = std::mem::take(log.code.get_mut());
+        let writes: Vec<u16> = log
+            .writes
+            .drain(..)
+            .map(|w| w.addr)
+            .filter(|&a| {
+                a.wrapping_sub(bank) >= 16
+                    && a.wrapping_sub(pointers) >= 8
+                    && a.wrapping_sub(ssp.wrapping_sub(32)) >= 48
+                    && (0x80..0x400).contains(&a)
+            })
+            .collect();
+        log.reads.clear();
+        if let Some(p) = self.pending.as_mut() {
+            p.age += 1;
+            // The first time the stack is above the read's, the lookup has
+            // returned: that is the caller's level. Writes below it (an
+            // interrupt that comes after) are not the caller's.
+            if ssp > p.ssp && p.caller.is_none() {
+                p.caller = Some(ssp);
+            }
+            if let Some(&to) = writes.first() {
+                match p.caller {
+                    Some(level) if ssp >= level => {
+
+                        let key = p.key;
+                        self.pending = None;
+                        self.stored(key, to);
+                    }
+                    None if ssp == p.ssp && p.same_depth.is_none() => p.same_depth = Some(to),
+                    _ => {}
+                }
+            }
+            if self.pending.as_ref().is_some_and(|p| p.age > STORE_WINDOW) {
+                self.settle();
+            }
+        }
+        let mut last = None;
+        for (addr, _) in code {
+            let fetch = addr.wrapping_sub(pc) < 8;
+            let second = last == Some(addr.wrapping_sub(1));
+            last = Some(addr);
+            if fetch || second || addr < range.0 || addr > range.1 {
+                continue;
+            }
+            self.settle();
+            self.seen.entry((pc, addr)).or_default().0 += 1;
+            self.pending = Some(Pending { key: (pc, addr), ssp, same_depth: None, caller: None, age: 0 });
+        }
+    }
+
+    /// Give up waiting for a return: a same-depth write, if any, is the destination.
+    fn settle(&mut self) {
+        if let Some(Pending { key, same_depth: Some(to), .. }) = self.pending.take() {
+            self.stored(key, to);
+        }
+    }
+
+    fn stored(&mut self, key: (u16, u16), to: u16) {
+        *self.seen.entry(key).or_default().1.entry(to).or_default() += 1;
+    }
+
+    fn write(&self, leg: &str, report: &mut dyn Write) -> std::io::Result<()> {
+        for ((pc, addr), (times, stores)) in &self.seen {
+            let (to, share) = match stores.iter().max_by_key(|(_, n)| **n) {
+                Some((to, n)) => (format!("{to:03X}"), format!("{:.0}", *n as f64 * 100.0 / *times as f64)),
+                None => (String::new(), String::new()),
+            };
+            writeln!(report, "{},{pc:04X},{addr:04X},{times},{to},{share}", csv_text(leg))?;
+        }
+        Ok(())
+    }
 }
 
 /// Run `legs` on a freshly built `bench` wired as `setup`, writing one line
@@ -313,6 +431,11 @@ pub fn record(
     if let Some(report) = reports.pc_summary.as_deref_mut() {
         writeln!(report, "leg,address,times")?;
     }
+    if let Some(report) = reports.table_reads.as_deref_mut() {
+        writeln!(report, "leg,instruction,address,times,stored_to,stored_pct")?;
+        bench.bus.access = Some(Box::new(crate::bus::AccessLog { on: true, ..Default::default() }));
+    }
+    let range = reports.table_range;
 
     let mut ignition = IgnitionWatch::default();
     let mut lines = 0;
@@ -322,6 +445,10 @@ pub fn record(
         let mut ram_summary = RamSummary::new();
         // Indexed by program address; counted only when the report is wanted.
         let mut executed = reports.pc_summary.is_some().then(|| vec![0u32; 0x1_0000]);
+        let mut table_reads = reports.table_reads.is_some().then(TableReads::default);
+        // The instruction that just ran is the one `cpu.pc` pointed at before it.
+        let mut ran = bench.cpu.pc;
+        let mut ran_ssp = bench.cpu.ssp;
         for slice in 0..slices {
             let progress = slice as f64 / slices as f64;
             let at = |range: (f64, f64)| range.0 + (range.1 - range.0) * progress;
@@ -343,6 +470,12 @@ pub fn record(
                 if let Some(executed) = executed.as_mut() {
                     executed[b.cpu.pc as usize] += 1;
                 }
+                if let Some(reads) = table_reads.as_mut() {
+                    let (bank, pointers) = (b.cpu.bank_base(), 0x80 + b.cpu.scb() * 8);
+                    reads.instruction(ran, &mut b.bus, range, bank, pointers, ran_ssp);
+                }
+                ran = b.cpu.pc;
+                ran_ssp = b.cpu.ssp;
             });
 
             let engine = &bench.engine;
@@ -392,6 +525,9 @@ pub fn record(
         if let Some(report) = reports.ram_summary.as_deref_mut() {
             ram_summary.write(&leg.name, report)?;
         }
+        if let (Some(report), Some(reads)) = (reports.table_reads.as_deref_mut(), &table_reads) {
+            reads.write(&leg.name, report)?;
+        }
         if let (Some(report), Some(executed)) = (reports.pc_summary.as_deref_mut(), &executed) {
             for (address, &times) in executed.iter().enumerate().filter(|(_, times)| **times > 0) {
                 writeln!(report, "{},{address:04X},{times}", csv_text(&leg.name))?;
@@ -412,6 +548,8 @@ pub struct Args {
     pub ram: Vec<u16>,
     pub ram_summary: Option<String>,
     pub pc_summary: Option<String>,
+    pub table_reads: Option<String>,
+    pub table_range: (u16, u16),
     pub car: Option<String>,
     pub sets: Vec<(String, String)>,
 }
@@ -419,7 +557,7 @@ pub struct Args {
 /// `args[0]` is the command name and is skipped.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut files = Vec::new();
-    let mut parsed = Args { rom: String::new(), out: String::new(), drive: None, ram: Vec::new(), ram_summary: None, pc_summary: None, car: None, sets: Vec::new() };
+    let mut parsed = Args { rom: String::new(), out: String::new(), drive: None, ram: Vec::new(), ram_summary: None, pc_summary: None, table_reads: None, table_range: (0x6000, 0x7FFF), car: None, sets: Vec::new() };
     let mut it = args.iter().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -428,6 +566,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--ram" => parsed.ram.extend(parse_ram_list(&value("--ram")?)?),
             "--ram-summary" => parsed.ram_summary = Some(value("--ram-summary")?),
             "--pc-summary" => parsed.pc_summary = Some(value("--pc-summary")?),
+            "--table-reads" => parsed.table_reads = Some(value("--table-reads")?),
+            "--table-range" => {
+                let text = value("--table-range")?;
+                let bad = || format!("--table-range needs lo-hi in hex, got \"{text}\"");
+                let (lo, hi) = text.split_once('-').ok_or_else(bad)?;
+                let lo = u16::from_str_radix(lo.trim(), 16).map_err(|_| bad())?;
+                let hi = u16::from_str_radix(hi.trim(), 16).map_err(|_| bad())?;
+                if lo > hi {
+                    return Err(bad());
+                }
+                parsed.table_range = (lo, hi);
+            }
             "--ecu" => parsed.sets.push(("ecu".to_string(), value("--ecu")?)),
             "--board-gearbox" => parsed.sets.push(("board_gearbox".to_string(), value("--board-gearbox")?)),
             "--car" => parsed.car = Some(value("--car")?),
@@ -520,9 +670,10 @@ pub fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
         }
     };
     let open_report = |path: &Option<String>| path.as_deref().map(create).transpose();
-    let (mut ram_summary, mut pc_summary) = match (open_report(&args.ram_summary), open_report(&args.pc_summary)) {
-        (Ok(ram), Ok(pc)) => (ram, pc),
-        (Err(e), _) | (_, Err(e)) => {
+    let (mut ram_summary, mut pc_summary, mut table_reads) =
+        match (open_report(&args.ram_summary), open_report(&args.pc_summary), open_report(&args.table_reads)) {
+        (Ok(ram), Ok(pc), Ok(reads)) => (ram, pc, reads),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             let _ = writeln!(err, "{e}");
             return 2;
         }
@@ -530,10 +681,12 @@ pub fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
     let reports = Reports {
         ram_summary: ram_summary.as_mut().map(|file| file as &mut dyn Write),
         pc_summary: pc_summary.as_mut().map(|file| file as &mut dyn Write),
+        table_reads: table_reads.as_mut().map(|file| file as &mut dyn Write),
+        table_range: args.table_range,
     };
     let recorded = record(&mut bench, &setup, &legs, &args.ram, &mut csv, reports).and_then(|recorded| {
         csv.flush()?;
-        for report in [&mut ram_summary, &mut pc_summary].into_iter().flatten() {
+        for report in [&mut ram_summary, &mut pc_summary, &mut table_reads].into_iter().flatten() {
             report.flush()?;
         }
         Ok(recorded)
@@ -644,6 +797,18 @@ mod tests {
     }
 
     #[test]
+    fn table_reads_take_a_file_and_a_hex_range() {
+        let args = parse_args(&strings(&["record", "a.bin", "b.csv", "--table-reads", "r.csv", "--table-range", "5800-7FFF"])).unwrap();
+        assert_eq!(args.table_reads.as_deref(), Some("r.csv"));
+        assert_eq!(args.table_range, (0x5800, 0x7FFF));
+        let default = parse_args(&strings(&["record", "a.bin", "b.csv"])).unwrap();
+        assert_eq!(default.table_range, (0x6000, 0x7FFF));
+        for bad in ["7FFF-6000", "6000", "60G0-7000"] {
+            assert!(parse_args(&strings(&["record", "a.bin", "b.csv", "--table-range", bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_command_line_needs_a_rom_and_an_output_file() {
         assert_eq!(parse_args(&strings(&["record"])).unwrap_err(), "no ROM file given");
         assert_eq!(parse_args(&strings(&["record", "a.bin"])).unwrap_err(), "no output file given");
@@ -676,7 +841,7 @@ mod tests {
         let setup = Setup::preset("stock-p28-manual").unwrap();
         let legs = parse_drive("one; 0.05; rpm=1000 map=40\ntwo, with a comma; 0.03; rpm=2000 map=60 ect=20").unwrap();
         let (mut csv, mut summary, mut profile) = (Vec::new(), Vec::new(), Vec::new());
-        let reports = Reports { ram_summary: Some(&mut summary), pc_summary: Some(&mut profile) };
+        let reports = Reports { ram_summary: Some(&mut summary), pc_summary: Some(&mut profile), ..Default::default() };
         let recorded = record(&mut bench, &setup, &legs, &[0x0C1, 0x236], &mut csv, reports).unwrap();
         assert_eq!(recorded.lines, 8);
         assert_eq!(recorded.stopped, None);
