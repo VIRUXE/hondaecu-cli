@@ -5,6 +5,7 @@ use std::io;
 
 use crate::knock::{KnockBoard, KnockLink, KNOCK_PA_DATA, KNOCK_PA_HEARTBEAT};
 use crate::ppi82c55::{self, Ppi82c55};
+use crate::uart::Uart;
 
 pub const ROM_SIZE: usize = 32768; // 32KB ROM space (0x0000..0x7FFF)
 /// On-chip data space: SFRs at 0x0000..0x007F and 1 KiB of RAM at
@@ -188,7 +189,12 @@ pub const SFR_EXION: u16= 0x1C;
 // IRQ/IE bit numbers correspond one-for-one with the 16 maskable vector-table
 // entries at code addresses 0x0008..0x0027 (datasheet "Vector Table Area").
 pub const IRQ_INT0: u16 = 0;
-pub const IRQ_SERIAL_RX: u16 = 1;
+/// Serial port receiving ready (Table 17-1). ROM 230 also continues a reply
+/// from this vector, one byte per echo (`uart.rs`).
+pub const IRQ_SERIAL_RX: u16 = crate::uart::IRQ_RX_READY;
+/// Serial port transmission ready (Table 17-1): STBUF moved to the
+/// transmission register. ROM 230 never enables it.
+pub const IRQ_SERIAL_TX: u16 = crate::uart::IRQ_TX_READY;
 // Per the MSM66207 user's manual Table 17-1, IRQ bit 3 is the serial
 // transmission-ready / baud-rate-generator overflow interrupt. The P28 ROM
 // uses it as a *software* interrupt: the timer-2 capture handler (CKP tooth,
@@ -575,9 +581,8 @@ pub struct Bus {
     /// latch, and secondary-function bits read the peripheral.
     pub port_pins: [u8; 5],
 
-    // Serial Datalogging UART Buffers
-    pub serial_rx_queue: Vec<u8>,
-    pub serial_tx_queue: Vec<u8>,
+    /// The serial port and the line a tester sits on (`uart.rs`).
+    pub uart: Uart,
 
     /// The data accesses of the instruction being executed, kept only while
     /// `why.rs` traces a run (`AccessLog::on`). `None` the rest of the time:
@@ -723,8 +728,7 @@ impl Bus {
             timer_accum: [0; 4],
             capture_lapped: [false; 4],
             adc_cycles_remaining: None,
-            serial_rx_queue: Vec::new(),
-            serial_tx_queue: Vec::new(),
+            uart: Uart::default(),
             access: None,
         };
         // Board-configuration inputs. Each is a pair of resistor positions,
@@ -841,9 +845,9 @@ impl Bus {
         // Handle special SFR reads. ADCR0..ADCR7 come from the backing latches
         // below; live input changes are not visible until conversion completes.
         if addr == SFR_SRBUF {
-            if !self.serial_rx_queue.is_empty() {
-                return self.serial_rx_queue.remove(0);
-            }
+            // The receiver loads SRBUF itself (`Uart::tick`); reading it
+            // only tells the overrun check the byte was taken.
+            self.uart.srbuf_read();
         } else if addr == SFR_P2SF {
             // P2SF bits 0..2 are hardwired: those P2 pins have no general-I/O
             // mode. The datasheet gives P2SF a reset value of 07H (every other
@@ -1259,7 +1263,8 @@ impl Bus {
                 None
             };
         } else if addr == SFR_STBUF {
-            self.serial_tx_queue.push(val);
+            let irq = self.uart.stbuf_written(&self.ram, val);
+            self.latch_irq(irq);
         } else if addr == SFR_TCON0 && old & TCON_TROUT == 0 && val & TCON_TROUT != 0 {
             // Software strobe: the ROM sets TROUT by hand (0x4BD6, 0x4C03) to
             // clock a new injector state out immediately.
@@ -1447,9 +1452,13 @@ impl Bus {
         irq
     }
 
-    pub fn push_serial_rx_byte(&mut self, byte: u8) -> u16 {
-        self.serial_rx_queue.push(byte);
-        1 << IRQ_SERIAL_RX
+    /// OR `irq` into the request flags, as a peripheral does.
+    fn latch_irq(&mut self, irq: u16) {
+        if irq != 0 {
+            let latched = self.ram[SFR_IRQ as usize] as u16 | ((self.ram[(SFR_IRQ + 1) as usize] as u16) << 8) | irq;
+            self.ram[SFR_IRQ as usize] = latched as u8;
+            self.ram[(SFR_IRQ + 1) as usize] = (latched >> 8) as u8;
+        }
     }
 
     // Hardware timer step
@@ -1612,6 +1621,8 @@ impl Bus {
         if strobe_injectors {
             self.latch_injector_outputs();
         }
+
+        irq_flags |= self.uart.tick(&mut self.ram, cycles, self.elapsed_cycles);
 
         if irq_flags != 0 {
             let irq = self.ram[SFR_IRQ as usize] as u16
@@ -2064,14 +2075,37 @@ mod tests {
     }
 
     #[test]
-    fn serial_receive_byte_is_consumed_from_srbuf_not_srcon() {
+    fn a_serial_byte_reaches_srbuf_one_byte_time_later_and_requests_receive_ready() {
         let mut bus = Bus::new();
-        bus.write_data_u8(0x54, 0xA5); // SRCON remains an ordinary control register.
-        bus.push_serial_rx_byte(0x20);
-
-        assert_eq!(bus.read_data_u8(0x54), 0xA5);
+        // ROM 230's tester setting: 9470 bps, 8 data bits, receiving allowed.
+        bus.write_data_u8(0x49, 0xDF);
+        bus.write_data_u8(0x4A, 0x12);
+        bus.write_data_u8(0x50, 0x1C);
+        bus.write_data_u8(0x54, 0x8C);
+        bus.uart.send(&[0x20]);
+        assert_eq!(bus.tick_timers(5279) & (1 << IRQ_SERIAL_RX), 0);
+        assert_ne!(bus.tick_timers(1) & (1 << IRQ_SERIAL_RX), 0);
+        assert_ne!(bus.read_data_u16(SFR_IRQ) & (1 << IRQ_SERIAL_RX), 0);
+        assert_eq!(bus.read_data_u8(0x54), 0x8C, "SRCON stays a control register");
         assert_eq!(bus.read_data_u8(SFR_SRBUF), 0x20);
-        assert!(bus.serial_rx_queue.is_empty());
+    }
+
+    #[test]
+    fn a_stbuf_write_requests_transmit_ready_and_goes_out_one_byte_time_later() {
+        let mut bus = Bus::new();
+        bus.write_data_u8(0x49, 0xDF);
+        bus.write_data_u8(0x4A, 0x12);
+        bus.write_data_u8(0x50, 0x1C);
+        bus.write_data_u8(0x54, 0x8C);
+        bus.uart.echo = true;
+        bus.write_data_u8(SFR_STBUF, 0x5A);
+        assert_ne!(bus.read_data_u16(SFR_IRQ) & (1 << IRQ_SERIAL_TX), 0);
+        assert!(bus.uart.log.is_empty());
+        assert_eq!(bus.tick_timers(5279) & (1 << IRQ_SERIAL_RX), 0);
+        assert_ne!(bus.tick_timers(1) & (1 << IRQ_SERIAL_RX), 0, "the echo");
+        assert_eq!(bus.uart.log.len(), 1);
+        assert_eq!((bus.uart.log[0].at, bus.uart.log[0].byte), (5280, 0x5A));
+        assert_eq!(bus.read_data_u8(SFR_SRBUF), 0x5A);
     }
 
     /// Put the ports and timer 0 in the state the P28 ROM's init leaves them.

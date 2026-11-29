@@ -27,13 +27,16 @@ Usage: hondaecu-cli record <rom.bin> <out.csv> [options]
   --table-reads <file>               also write, for every leg, which instruction read which byte of the
                                      table range, how often, and the RAM byte first written after the read
   --table-range <lo-hi>              the addresses --table-reads watches (hex); default 6000-7FFF
+  --serial-out <file>                also write, for every leg, each byte on the serial line: what the ECU
+                                     sent and what serial= sent it, with the time its stop bit ended
   --ecu p28|p30                      as for check
   --board-gearbox manual|automatic   as for check
   --car <preset|file>                as for check
   --set key=value                    as for check; may be repeated
 A drive file has one leg per line: name; seconds; settings. A setting is input=value or
 input=from..to (rpm, map, tps, ect, iat, vbatt, o2, speed) or a switch (starter, ac, in_gear,
-brake, service_connector). rpm and map are required; see docs/RECORD.md.
+brake, service_connector) or serial=<hex bytes> (comma separated, a..b for a run of bytes),
+sent to the ECU's serial port at the start of the leg. rpm and map are required; see docs/RECORD.md.
 Exit status: 0 recorded, 1 the ROM stopped executing, 2 bad command line or unreadable file.";
 
 /// One stretch of a drive. Every input runs from its first value to its
@@ -51,6 +54,8 @@ pub struct Leg {
     pub o2_volts: (f64, f64),
     pub speed_kmh: (f64, f64),
     pub switches: Switches,
+    /// Bytes a tester puts on the serial line at the start of the leg.
+    pub serial: Vec<u8>,
 }
 
 impl Leg {
@@ -73,6 +78,7 @@ impl Leg {
             o2_volts: still(rest.o2_volts),
             speed_kmh: still(0.0),
             switches: Switches::default(),
+            serial: Vec::new(),
         }
     }
 }
@@ -100,6 +106,30 @@ fn parse_range(value: &str) -> Option<(f64, f64)> {
         Some((from, to)) => Some((number(from)?, number(to)?)),
         None => number(value).map(|v| (v, v)),
     }
+}
+
+/// `serial=` bytes: hex, comma separated, `a..b` for every byte from a to b
+/// in either direction.
+fn parse_serial(value: &str) -> Result<Vec<u8>, String> {
+    let byte = |s: &str| {
+        u8::from_str_radix(s.trim().trim_start_matches("0x"), 16)
+            .map_err(|_| format!("\"{s}\" is not a byte in hex"))
+    };
+    let mut bytes = Vec::new();
+    for item in value.split(',') {
+        match item.split_once("..") {
+            Some((from, to)) => {
+                let (from, to) = (byte(from)?, byte(to)?);
+                if from <= to {
+                    bytes.extend(from..=to);
+                } else {
+                    bytes.extend((to..=from).rev());
+                }
+            }
+            None => bytes.push(byte(item)?),
+        }
+    }
+    Ok(bytes)
 }
 
 /// A drive file: one leg per line, `name; seconds; settings`. `#` starts a
@@ -140,6 +170,10 @@ pub fn parse_drive(text: &str) -> Result<Vec<Leg>, String> {
                 }
                 continue;
             };
+            if input == "serial" {
+                leg.serial.extend(parse_serial(value).map_err(bad)?);
+                continue;
+            }
             let range = parse_range(value)
                 .ok_or_else(|| bad(format!("\"{value}\" is not a number or from..to")))?;
             match input {
@@ -293,6 +327,9 @@ pub struct Reports<'a> {
     pub table_reads: Option<&'a mut dyn Write>,
     /// The code-space addresses `table_reads` watches, both ends included.
     pub table_range: (u16, u16),
+    /// Every byte on the serial line: what the ECU sent and what the drive's
+    /// `serial=` settings sent it.
+    pub serial_out: Option<&'a mut dyn Write>,
 }
 
 /// How many instructions after a table read a RAM write still counts as the
@@ -436,6 +473,15 @@ pub fn record(
         bench.bus.access = Some(Box::new(crate::bus::AccessLog { on: true, ..Default::default() }));
     }
     let range = reports.table_range;
+    if let Some(report) = reports.serial_out.as_deref_mut() {
+        writeln!(report, "leg,t,from,byte,received")?;
+    }
+    // A drive that sends serial bytes has a tester on the line, and the line
+    // is one wire: the ECU hears its own bytes (`uart.rs`, "Echo"). A drive
+    // without serial bytes has nothing on it and runs as it always did.
+    if legs.iter().any(|leg| !leg.serial.is_empty()) {
+        bench.bus.uart.echo = true;
+    }
 
     let mut ignition = IgnitionWatch::default();
     let mut lines = 0;
@@ -449,6 +495,8 @@ pub fn record(
         // The instruction that just ran is the one `cpu.pc` pointed at before it.
         let mut ran = bench.cpu.pc;
         let mut ran_ssp = bench.cpu.ssp;
+        let line_from = bench.bus.uart.log.len();
+        bench.bus.uart.send(&leg.serial);
         for slice in 0..slices {
             let progress = slice as f64 / slices as f64;
             let at = |range: (f64, f64)| range.0 + (range.1 - range.0) * progress;
@@ -525,6 +573,19 @@ pub fn record(
         if let Some(report) = reports.ram_summary.as_deref_mut() {
             ram_summary.write(&leg.name, report)?;
         }
+        if let Some(report) = reports.serial_out.as_deref_mut() {
+            for byte in &bench.bus.uart.log[line_from..] {
+                writeln!(
+                    report,
+                    "{},{:.6},{},{:02X},{}",
+                    csv_text(&leg.name),
+                    byte.at as f64 / CPU_HZ as f64,
+                    if byte.from_ecu { "ecu" } else { "tester" },
+                    byte.byte,
+                    if byte.received { "yes" } else { "no" },
+                )?;
+            }
+        }
         if let (Some(report), Some(reads)) = (reports.table_reads.as_deref_mut(), &table_reads) {
             reads.write(&leg.name, report)?;
         }
@@ -550,6 +611,7 @@ pub struct Args {
     pub pc_summary: Option<String>,
     pub table_reads: Option<String>,
     pub table_range: (u16, u16),
+    pub serial_out: Option<String>,
     pub car: Option<String>,
     pub sets: Vec<(String, String)>,
 }
@@ -557,7 +619,7 @@ pub struct Args {
 /// `args[0]` is the command name and is skipped.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut files = Vec::new();
-    let mut parsed = Args { rom: String::new(), out: String::new(), drive: None, ram: Vec::new(), ram_summary: None, pc_summary: None, table_reads: None, table_range: (0x6000, 0x7FFF), car: None, sets: Vec::new() };
+    let mut parsed = Args { rom: String::new(), out: String::new(), drive: None, ram: Vec::new(), ram_summary: None, pc_summary: None, table_reads: None, table_range: (0x6000, 0x7FFF), serial_out: None, car: None, sets: Vec::new() };
     let mut it = args.iter().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -567,6 +629,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--ram-summary" => parsed.ram_summary = Some(value("--ram-summary")?),
             "--pc-summary" => parsed.pc_summary = Some(value("--pc-summary")?),
             "--table-reads" => parsed.table_reads = Some(value("--table-reads")?),
+            "--serial-out" => parsed.serial_out = Some(value("--serial-out")?),
             "--table-range" => {
                 let text = value("--table-range")?;
                 let bad = || format!("--table-range needs lo-hi in hex, got \"{text}\"");
@@ -670,10 +733,10 @@ pub fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
         }
     };
     let open_report = |path: &Option<String>| path.as_deref().map(create).transpose();
-    let (mut ram_summary, mut pc_summary, mut table_reads) =
-        match (open_report(&args.ram_summary), open_report(&args.pc_summary), open_report(&args.table_reads)) {
-        (Ok(ram), Ok(pc), Ok(reads)) => (ram, pc, reads),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+    let opened = [&args.ram_summary, &args.pc_summary, &args.table_reads, &args.serial_out].map(open_report);
+    let [mut ram_summary, mut pc_summary, mut table_reads, mut serial_out] = match opened {
+        [Ok(ram), Ok(pc), Ok(reads), Ok(serial)] => [ram, pc, reads, serial],
+        [Err(e), ..] | [_, Err(e), ..] | [_, _, Err(e), _] | [.., Err(e)] => {
             let _ = writeln!(err, "{e}");
             return 2;
         }
@@ -683,10 +746,11 @@ pub fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
         pc_summary: pc_summary.as_mut().map(|file| file as &mut dyn Write),
         table_reads: table_reads.as_mut().map(|file| file as &mut dyn Write),
         table_range: args.table_range,
+        serial_out: serial_out.as_mut().map(|file| file as &mut dyn Write),
     };
     let recorded = record(&mut bench, &setup, &legs, &args.ram, &mut csv, reports).and_then(|recorded| {
         csv.flush()?;
-        for report in [&mut ram_summary, &mut pc_summary, &mut table_reads].into_iter().flatten() {
+        for report in [&mut ram_summary, &mut pc_summary, &mut table_reads, &mut serial_out].into_iter().flatten() {
             report.flush()?;
         }
         Ok(recorded)
@@ -765,6 +829,74 @@ mod tests {
         assert_eq!(refused("idle; 5; rpm=800..x map=35"), "line 1: \"800..x\" is not a number or from..to");
         assert_eq!(refused("; 5; rpm=800 map=35"), "line 1: the leg has no name");
         assert_eq!(refused("# nothing\n"), "the drive has no legs");
+    }
+
+    #[test]
+    fn a_serial_setting_takes_hex_bytes_and_runs() {
+        let legs = parse_drive("ask; 0.5; rpm=0 map=100 serial=20,05,00,08..0A,0x3 serial=FF..FD").unwrap();
+        assert_eq!(legs[0].serial, vec![0x20, 0x05, 0x00, 0x08, 0x09, 0x0A, 0x03, 0xFF, 0xFE, 0xFD]);
+        assert!(parse_drive("idle; 5; rpm=800 map=35").unwrap()[0].serial.is_empty());
+        assert_eq!(
+            parse_drive("ask; 1; rpm=0 map=100 serial=20,1G").unwrap_err(),
+            "line 1: \"1G\" is not a byte in hex"
+        );
+        assert_eq!(parse_drive("ask; 1; rpm=0 map=100 serial=100").unwrap_err(), "line 1: \"100\" is not a byte in hex");
+        let args = parse_args(&strings(&["record", "a.bin", "b.csv", "--serial-out", "s.csv"])).unwrap();
+        assert_eq!(args.serial_out.as_deref(), Some("s.csv"));
+    }
+
+    /// A ROM that echoes every serial byte it receives, plus one: the drive's
+    /// bytes reach it at the byte time, and what it sends is written out.
+    #[test]
+    fn serial_bytes_are_sent_at_the_start_of_a_leg_and_the_reply_is_written() {
+        // 0x0100: set the port up as ROM 230 does, enable the receive
+        // interrupt, then loop. 0x0180: receive handler.
+        let mut rom = vec![0xFF; 32768];
+        rom[0] = 0x00;
+        rom[1] = 0x01;
+        rom[0x0A] = 0x80; // receive-ready vector -> 0x0180
+        rom[0x0B] = 0x01;
+        let main = [
+            0xA0, 0x98, 0x00, 0x02, // MOV SSP, #0200h
+            0xC5, 0x49, 0x98, 0xDF, // MOVB STTMR, #0DFh
+            0xC5, 0x4A, 0x98, 0x12, // MOVB STTMC, #12h
+            0xC5, 0x50, 0x98, 0x1C, // MOVB STCON, #1Ch
+            0xC5, 0x54, 0x98, 0x8C, // MOVB SRCON, #8Ch
+            0xB5, 0x1A, 0x98, 0x02, 0x00, // MOV IE, #0002h
+            0xA2, 0x18, // SB PSWH.0 (MIE)
+            0xCB, 0xFE, // SJ $
+        ];
+        rom[0x100..0x100 + main.len()].copy_from_slice(&main);
+        let handler = [
+            0xF5, 0x55, // LB A, SRBUF
+            0x86, 0x01, // ADDB A, #1
+            0xD5, 0x51, // STB A, STBUF
+            0x02, // RTI
+        ];
+        rom[0x180..0x180 + handler.len()].copy_from_slice(&handler);
+        let mut bench = Bench::new(&rom);
+        let setup = Setup::preset("stock-p28-manual").unwrap();
+        let legs = parse_drive("quiet; 0.01; rpm=0 map=100\nask; 0.05; rpm=0 map=100 serial=10").unwrap();
+        let (mut csv, mut serial) = (Vec::new(), Vec::new());
+        let reports = Reports { serial_out: Some(&mut serial), ..Default::default() };
+        let recorded = record(&mut bench, &setup, &legs, &[], &mut csv, reports).unwrap();
+        assert_eq!(recorded.stopped, None);
+        let serial = String::from_utf8(serial).unwrap();
+        let rows: Vec<Vec<&str>> = serial.lines().skip(1).map(|l| l.split(',').collect()).collect();
+        assert_eq!(serial.lines().next(), Some("leg,t,from,byte,received"));
+        let what: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r[0], r[2], r[3])).collect();
+        // The tester's byte, then the ECU's answer, which the echo brings
+        // back to it to be answered again, to the end of the leg.
+        assert_eq!(&what[..4], &[("ask", "tester", "10"), ("ask", "ecu", "11"), ("ask", "ecu", "12"), ("ask", "ecu", "13")]);
+        assert!(rows.iter().all(|r| r[4] == "yes"), "{serial}");
+        let t = |i: usize| rows[i][1].parse::<f64>().unwrap();
+        // 5280 cycles a byte at 5 MHz: 1.056 ms, plus the handler's few
+        // microseconds between bytes.
+        assert!((t(0) - (0.01 + 0.001056)).abs() < 3e-6, "{serial}");
+        for i in 1..4 {
+            let gap = t(i) - t(i - 1);
+            assert!(gap > 0.001056 && gap < 0.00110, "{serial}");
+        }
     }
 
     #[test]
