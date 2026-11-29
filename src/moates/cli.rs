@@ -12,6 +12,7 @@ use super::demon::{self, DEFAULT_ADC_MASK};
 use super::emulator::{self, Banks};
 use super::error::{Error, Result};
 use super::identify::{self, Identity};
+use super::serve;
 use super::transport::{self, Port, TRANSFER_TIMEOUT};
 use super::vendor::{self, VendorRecord};
 
@@ -26,6 +27,11 @@ struct Cli {
     /// Serial port. When omitted, the only FTDI device (USB VID 0403) is used.
     #[arg(long, global = true)]
     port: Option<String>,
+
+    /// TCP address instead of a serial port: `host:port`, or a port number on
+    /// this computer. `serve` listens there; every other command connects.
+    #[arg(long, global = true, conflicts_with = "port")]
+    tcp: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -86,6 +92,36 @@ enum Command {
     Vendor {
         #[command(subcommand)]
         action: Option<VendorCommand>,
+    },
+    /// Be an Ostrich 2.0 with the emulated ECU running a ROM behind it.
+    ///
+    /// A tuning program on the other end of --port (one side of a virtual COM
+    /// pair) or --tcp reads and writes the ROM while the ECU runs; a write
+    /// takes effect at the next instruction. Type q and Enter to stop.
+    Serve {
+        /// The ROM the ECU starts with. It sits at 0x8000..0xFFFF of bank 0.
+        rom: PathBuf,
+        /// The drive to run, as for `record`; its last leg is then held. Default: key on, crank, idle.
+        #[arg(long)]
+        drive: Option<PathBuf>,
+        /// Car preset or file, as for `check`.
+        #[arg(long)]
+        car: Option<String>,
+        /// key=value, as for `check`. May be repeated.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        sets: Vec<String>,
+        /// p28 or p30, as for `check`.
+        #[arg(long)]
+        ecu: Option<String>,
+        /// manual or automatic, as for `check`.
+        #[arg(long)]
+        board_gearbox: Option<String>,
+        /// On stopping, write the 32 KiB the ECU was running to this file.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<f64>,
     },
 }
 
@@ -212,10 +248,14 @@ pub fn run_from(args: &[String]) -> i32 {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let open = |port: Option<&str>| match cli.tcp.as_deref() {
+        Some(address) => Ok((address.to_string(), transport::open_tcp(address)?)),
+        None => open_named(port),
+    };
     match cli.command {
         Command::List => list_ports(),
         Command::Id => {
-            let (name, mut port) = open_named(cli.port.as_deref())?;
+            let (name, mut port) = open(cli.port.as_deref())?;
             let (identity, baud) = connect(&mut *port)?;
             print_identity(&name, &identity, baud);
             Ok(())
@@ -225,7 +265,7 @@ fn run(cli: Cli) -> Result<()> {
             start,
             length,
         } => {
-            let (_name, mut port) = open_named(cli.port.as_deref())?;
+            let (_name, mut port) = open(cli.port.as_deref())?;
             let (identity, _) = connect(&mut *port)?;
             require_emulator(&identity)?;
             let start = start.unwrap_or(0);
@@ -236,7 +276,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Write { input, address } => {
-            let (_name, mut port) = open_named(cli.port.as_deref())?;
+            let (_name, mut port) = open(cli.port.as_deref())?;
             let (identity, _) = connect(&mut *port)?;
             require_emulator(&identity)?;
             let data = read_file(&input)?;
@@ -246,7 +286,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Verify { input, address } => {
-            let (_name, mut port) = open_named(cli.port.as_deref())?;
+            let (_name, mut port) = open(cli.port.as_deref())?;
             let (identity, _) = connect(&mut *port)?;
             require_emulator(&identity)?;
             let data = read_file(&input)?;
@@ -256,7 +296,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Bank { command } => {
-            let (_name, mut port) = open_named(cli.port.as_deref())?;
+            let (_name, mut port) = open(cli.port.as_deref())?;
             let (identity, _) = connect(&mut *port)?;
             require_emulator(&identity)?;
             match command {
@@ -271,7 +311,44 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Burn { command } => run_burn(cli.port.as_deref(), command),
+        Command::Burn { command } => {
+            let (_name, port) = open(cli.port.as_deref())?;
+            run_burn(port, command)
+        }
+        Command::Serve {
+            rom,
+            drive,
+            car,
+            sets,
+            ecu,
+            board_gearbox,
+            save,
+            seconds,
+        } => {
+            let mut pairs = Vec::new();
+            if let Some(ecu) = ecu {
+                pairs.push(("ecu".to_string(), ecu));
+            }
+            if let Some(gearbox) = board_gearbox {
+                pairs.push(("board_gearbox".to_string(), gearbox));
+            }
+            for setting in sets {
+                let (key, value) = setting
+                    .split_once('=')
+                    .ok_or_else(|| Error::usage(format!("--set needs key=value, got \"{setting}\"")))?;
+                pairs.push((key.to_string(), value.to_string()));
+            }
+            serve::run(serve::Options {
+                rom: &rom,
+                port: cli.port.as_deref(),
+                tcp: cli.tcp.as_deref(),
+                drive: drive.as_deref(),
+                car,
+                sets: pairs,
+                save: save.as_deref(),
+                seconds,
+            })
+        }
         Command::Demon { command } => {
             let DemonCommand::Log {
                 rate,
@@ -282,7 +359,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(text) => demon::setup_from_hex(&text)?,
                 None => demon::adc_setup(DEFAULT_ADC_MASK),
             };
-            let (_name, mut port) = open_named(cli.port.as_deref())?;
+            let (_name, mut port) = open(cli.port.as_deref())?;
             let (identity, _) = connect(&mut *port)?;
             require_family(
                 &identity,
@@ -299,7 +376,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Vendor { action } => {
-            let (_name, mut port) = open_named(cli.port.as_deref())?;
+            let (_name, mut port) = open(cli.port.as_deref())?;
             let (identity, _) = connect(&mut *port)?;
             require_family(
                 &identity,
@@ -326,8 +403,7 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn run_burn(port_name: Option<&str>, command: BurnCommand) -> Result<()> {
-    let (_name, mut port) = open_named(port_name)?;
+fn run_burn(mut port: Box<dyn Port>, command: BurnCommand) -> Result<()> {
     let (identity, _) = connect(&mut *port)?;
     require_family(
         &identity,
