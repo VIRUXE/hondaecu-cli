@@ -97,6 +97,8 @@ fn ect_volts(celsius: f64) -> f64 {
 /// CYP has to be seen at tooth 4, i.e. fall after tooth 3.
 const TDC_AFTER_TOOTH: u32 = 0;
 const CYP_AFTER_TOOTH: u32 = 3;
+/// 24 half teeth to a crank revolution.
+const DEGREES_PER_HALF_TOOTH: f64 = 15.0;
 
 /// Honda's speed sensor gives four pulses per turn of a 637 rev/km speedometer
 /// drive. Used only to give INT0 a plausible rate; not derived from the ROM.
@@ -273,6 +275,27 @@ impl EngineState {
         irq
     }
 
+    /// Crank angle at machine cycle `cycle`, in degrees after the TDC edge
+    /// before it (0 up to 180), from where the distributor model stands now
+    /// and at the present engine speed. `None` while the engine is stopped.
+    ///
+    /// The angle is relative to the modelled TDC *signal*. Where that signal
+    /// sits against piston top dead centre is a property of the distributor
+    /// this model does not have, so the figure serves to compare runs and
+    /// stages, not as an advance before top dead centre.
+    pub fn degrees_after_tdc_signal(&self, cycle: u64, cpu_freq_hz: u64) -> Option<f64> {
+        let due = self.next_half_tooth_cycle?;
+        if self.rpm <= 0.0 {
+            return None;
+        }
+        let cycles_per_half_tooth = (cpu_freq_hz as f64 * 60.0) / self.rpm / 24.0;
+        // In half teeth: the edge numbered `half_tooth_count` falls at `due`.
+        let position = self.half_tooth_count as f64 - (due - cycle as f64) / cycles_per_half_tooth;
+        // TDC edges are the odd half teeth after CKP teeth 0, 6, 12 and 18.
+        let tdc_edge = (2 * TDC_AFTER_TOOTH + 1) as f64;
+        Some((position - tdc_edge).rem_euclid(12.0) * DEGREES_PER_HALF_TOOTH)
+    }
+
     /// Vehicle-speed sensor on INT0. The ROM's INT0 handler (0x01D3) measures
     /// the edge period against TM2 with an overflow extension, which fits a
     /// slow speed signal and not the 24-tooth crank signal.
@@ -360,6 +383,35 @@ mod tests {
             assert!((ckp - revs * 12.0).abs() <= 1.0, "{rpm} rpm: {ckp} CKP edges in a second");
             assert!((tdc - revs * 2.0).abs() <= 1.0, "{rpm} rpm: {tdc} TDC edges in a second");
         }
+    }
+
+    #[test]
+    fn crank_angle_is_counted_from_the_tdc_edge() {
+        use crate::bus::CPU_HZ;
+        let mut bus = Bus::new();
+        let mut engine = EngineState::new();
+        engine.rpm = 1000.0;
+        // 5 MHz x 60 / 1000 rpm / 24 half teeth: 15 degrees take 12500 cycles.
+        let cycles_per_15_degrees = 12_500;
+        assert_eq!(engine.degrees_after_tdc_signal(0, CPU_HZ), None, "no distributor edge has been made yet");
+
+        // Step to just past a TDC edge.
+        let before = engine.tdc_pulse_count;
+        let mut cycle = 0;
+        while engine.tdc_pulse_count == before {
+            cycle += 100;
+            engine.check_distributor_pulses(&mut bus, cycle, CPU_HZ);
+        }
+        let at_edge = engine.degrees_after_tdc_signal(cycle, CPU_HZ).unwrap();
+        assert!((0.0..0.13).contains(&at_edge), "{at_edge}: the edge fell within the last 100 cycles");
+
+        let after = |half_teeth: u64| engine.degrees_after_tdc_signal(cycle + half_teeth * cycles_per_15_degrees, CPU_HZ).unwrap();
+        assert!((after(6) - (90.0 + at_edge)).abs() < 1e-6, "{}", after(6));
+        // TDC edges are 180 degrees apart: the count starts again at the next.
+        assert!((after(13) - (15.0 + at_edge)).abs() < 1e-6, "{}", after(13));
+
+        engine.rpm = 0.0;
+        assert_eq!(engine.degrees_after_tdc_signal(cycle, CPU_HZ), None, "a stopped engine has no angle");
     }
 
     #[test]

@@ -475,6 +475,11 @@ pub struct Bus {
     pub igniter_connected: bool,
     /// Falling edges seen on TM3IO, i.e. ignition events commanded by the ROM.
     pub ignition_event_count: u64,
+    /// `elapsed_cycles` at the most recent rising and falling edge of TM3IO,
+    /// `None` until the ROM has made one. Which of the two fires the coil is
+    /// not established by the board model (see the edge counted above).
+    pub ignition_rose_at: Option<u64>,
+    pub ignition_fell_at: Option<u64>,
     /// Whatever drives the TRNS3 heartbeat is alive (see
     /// `P28_TRNS_HEARTBEAT`).
     pub heartbeat_present: bool,
@@ -680,6 +685,8 @@ impl Bus {
             injectors_connected: true,
             igniter_connected: true,
             ignition_event_count: 0,
+            ignition_rose_at: None,
+            ignition_fell_at: None,
             heartbeat_present: true,
             heartbeat_accum: 0,
             iacv_sense: 0.0,
@@ -1573,6 +1580,13 @@ impl Bus {
                         // reaches the monitor. Which edge of the pulse the
                         // board feeds back is not known; there is exactly one
                         // of each per firing, which is all the ROM counts.
+                        if i == P28_IGNITION_TIMER && (tcon & TCON_TROUT != 0) != (trout != 0) {
+                            if trout != 0 {
+                                self.ignition_rose_at = Some(self.elapsed_cycles);
+                            } else {
+                                self.ignition_fell_at = Some(self.elapsed_cycles);
+                            }
+                        }
                         if i == P28_IGNITION_TIMER && tcon & TCON_TROUT != 0 && trout == 0 {
                             self.ignition_event_count += 1;
                             if self.igniter_connected {
