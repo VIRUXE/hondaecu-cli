@@ -14,7 +14,7 @@ table do?), or one image in two conditions.
 
 ```
 hondaecu-cli record <rom.bin> <out.csv> [--drive <file>] [--ram <a,b,c-d>] [--ram-summary <file>]
-                                        [--pc-summary <file>]
+                                        [--pc-summary <file>] [--table-reads <file>] [--table-range <lo-hi>]
                                         [--ecu p28|p30] [--board-gearbox manual|automatic]
                                         [--car <preset-name|file>] [--set key=value]...
 ```
@@ -210,3 +210,39 @@ unread in a listing however often it is used.
 - A slice is 10 ms: a column shows the last event before the end of the
   slice, not every event. `inj_opens`, `ign_falls` and `breaks` are counts
   and miss nothing.
+
+## Table reads
+
+`--table-reads <file>` writes, for every leg, which instruction read which
+byte of the table range (`--table-range`, hex, default `6000-7FFF`), how many
+times, and the RAM byte the value went to:
+
+```
+leg,instruction,address,times,stored_to,stored_pct
+idle,4EC0,625A,869,1E6,100
+```
+
+`instruction` is the instruction that read the byte: for a table read through
+a lookup routine (`VCAL`, `CAL`), that routine, not its caller. `address` is
+the byte read; a word counts once, at its first byte. Instruction fetches are
+not reads.
+
+`stored_to` is the RAM byte the value went to, and `stored_pct` the share of
+the reads after which it went there. It is found by the stack: a lookup
+routine reads the table deeper in the stack than its caller, so the first RAM
+write once the stack is back at the caller's level or above is where the
+caller kept the result. A table read by the caller itself (no call) takes the
+first RAM write at the same depth. Writes to the live register bank (r0..r7),
+the live pointing registers (X1, X2, DP, USP, 8 bytes at 80h + 8 x SCB, which
+stepping through a table writes) and the stack do not count, and neither does
+anything later than 24 instructions after the read. The stack pointer is
+taken before each instruction, so an interrupt taken in the same step does not
+lend the read its own depth. This is the place the value went in the common
+case, not a data-flow analysis: a value combined with others before it is
+stored is credited to that store.
+
+On the P30-type ROM 230 over the warm drive it gives, for example, the two
+tip-in decay tables (`6257`, `6269`) as stored to 1E6h and 1E8h, the dwell
+table (`69E6`) to 24Ah and its battery factor (`69F6`) to 24Bh, each alone.
+The start-up checksum reads every byte of the ROM once; its reads appear under
+its own instruction.
