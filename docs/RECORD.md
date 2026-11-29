@@ -79,6 +79,7 @@ read is refused with its number.
 | `d3` | an automatic is in gear with the selector in D3 instead of D4 (implies `in_gear`); nothing on a manual |
 | `brake` | the brake pedal is pressed |
 | `service_connector` | the service connector is jumpered |
+| `shift` | an A/T controller signals a shift on the D4 and D3 lines at the start of the leg: both released, then D3 alone, then both, 0.9 s in all, then the selector's levels again (docs/GEARBOX.md); nothing on a manual |
 
 `serial=<bytes>` puts bytes on the ECU's serial line at the start of the leg,
 as a tester would: hex, comma separated, `a..b` for every byte from `a` to
