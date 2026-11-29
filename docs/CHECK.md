@@ -573,9 +573,8 @@ The cause was the model: `EngineState::sync_sensors_to_bus` mapped ECT on a
 straight line (`1023 - (ect + 40) / 160 * 900` counts), a placeholder that
 put 88 °C on the cold side of the ROM's gate.
 
-**Curve now used** (`ECT_VOLTS` / `ect_volts` in `engine.rs`): eCtune's
-`temperatureSensorCurve` (`ectune-cobrartp/source/eCtuneBin/Calibration.cs`),
-which gives °C for each 8-bit ECU reading and which eCtune applies to both
+**Curve now used** (`ECT_VOLTS` / `ect_volts` in `engine.rs`): the
+temperature eCtune shows for each 8-bit ECU reading, which it uses for both
 ECT and IAT. Every 16th byte is kept (at most one byte off the full curve),
 at the middle of that byte's ADC bin.
 
@@ -634,7 +633,7 @@ No other stock-ROM test moved.
 
 ### Open: `IAT_VOLTS` disagrees with the curve eCtune uses for IAT
 
-eCtune applies the same `temperatureSensorCurve` to ECT and IAT. The
+eCtune uses the same temperature curve for ECT and IAT. The
 intake-air table in `engine.rs` (`IAT_VOLTS`, from the pgmfi wiki's
 "Intake Air Temperature Sensor" page, values attributed there to AEM) reads
 much colder than that curve for the same voltage:
@@ -784,7 +783,7 @@ original Bomarc scan (37820-P28-A51), not the restored images.
 |---|---|---|---|---|
 | `o2_sensor = one-wire` | heater unplugged (`o2_heater_connected = false`); sensor input as before | nothing new | do not burn: MIL lit at 8.8 s, code **41** blinked; the stored fault bit is 27 (`9Bh.2` from 0x2094..0x20CB, table 6C99h index 27 = 1Bh), so the ROM blinks stored bit 27 as 41 | matches (code 41, O2 heater) |
 | `o2_sensor = none` | heater unplugged as above; the sensor input is **unmodelled** | sheet 3: D16 goes through R4 (10 kohm) to the + input of U22a (NJM2904), a voltage follower into U6/X0 through 1 kohm; only C2 and C3 sit on that node, nothing biases it. With no sensor the level is set by the op-amp's input bias current, which no source here gives | code 41 from the heater (it outranks the car line) | n/a |
-| `iacv = <ohms>` | **unmodelled** | no stock coil resistance was found: not in the eCtune source, not on the pgmfi wiki's IACV page. See below | n/a | n/a |
+| `iacv = <ohms>` | **unmodelled** | no stock coil resistance was found: not in eCtune, not on the pgmfi wiki's IACV page. See below | n/a | n/a |
 | `egr = no` (stock) | AI3 = the U6/X7 battery level | sheet 3: D17 reaches AI3 (MCU pin 57, P5.3) through 100 kohm in RM2 and is tied by another RM2 resistor to RM2 pin 6, the battery divider node that feeds U6/X7 through R51 (10 kohm). With D17 open, AI3 sits at that node | unchanged from before: worth burning (case 1). See "What the stock ROM does with AI3" below | matches (no EGR code on a car without EGR) |
 | `egr = yes` | **unmodelled** | the lift sensor's resting voltage has no source here | n/a | n/a |
 | `eld = no` | U5/X0 = 930 counts, 4.55 V (E8h) | sheet 3: D18 has R136 (1 kohm, 1 %) to +5 V and R138 (10 kohm) to ground, then R137 (100 kohm) into U5/X0; open, 5 x 10/11 = 4.55 V. Caveat: R136's value is typed on the scan, not hand-lettered like the rest, so someone added it later; with R136 above about 1.6 kohm the open level would be inside the ROM's range and no code would be stored | do not burn: code **20**, no MIL. 0x3CE2..0x3D02 (gated by option flag `219h.1`, `217h.6`, `214h.3` clear and battery `C3h` at least 69h) sets `99h.7` when `3C6h` is above DCh or below 0Eh | matches (code 20, ELD) |
