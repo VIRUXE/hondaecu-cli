@@ -26,6 +26,8 @@ pub struct Switches {
     pub ac: bool,
     pub service_connector: bool,
     pub in_gear: bool,
+    /// An automatic in gear with the selector in D3 instead of D4.
+    pub d3: bool,
     pub brake: bool,
 }
 
@@ -136,13 +138,14 @@ pub fn apply_switches(bus: &mut Bus, setup: &Setup, sw: &Switches) {
     // = 1 is park/neutral is read from 0x0D55..0x0D79, which applies an
     // automatic's in-gear idle compensation (with the brake pressed) only
     // with it clear. 0x32A8..0x32AE reads 211h.5, .6, .7 as P/N, D3, D4 in
-    // that order. D3 is never selected; the script drives in D4. A manual
-    // car has no such switch.
+    // that order. In gear the selector is in D4 unless the leg asks for D3
+    // (`d3`, which implies in gear). A manual car has no such switch.
     let automatic = setup.gearbox == Gearbox::Automatic;
+    let in_gear = sw.in_gear || sw.d3;
     let port = &mut bus.p28_input_port;
-    set_bit(port, P28_IN_AT_GEAR_POSITION, automatic && !sw.in_gear);
-    set_bit(port, P28_IN_AT_GEAR_DRIVE_4, automatic && sw.in_gear);
-    set_bit(port, P28_IN_AT_GEAR_DRIVE_3, false);
+    set_bit(port, P28_IN_AT_GEAR_POSITION, automatic && !in_gear);
+    set_bit(port, P28_IN_AT_GEAR_DRIVE_4, automatic && in_gear && !sw.d3);
+    set_bit(port, P28_IN_AT_GEAR_DRIVE_3, automatic && sw.d3);
 }
 
 #[cfg(test)]
@@ -275,7 +278,7 @@ mod tests {
             s.ac = true;
             s
         };
-        let on = Switches { starter: true, ac: true, service_connector: true, in_gear: false, brake: true };
+        let on = Switches { starter: true, ac: true, service_connector: true, in_gear: false, d3: false, brake: true };
         apply_switches(&mut bus, &s, &on);
         apply_switches(&mut bus, &s, &on);
         apply_switches(&mut bus, &s, &Switches::default());
@@ -285,6 +288,17 @@ mod tests {
     }
 
     const AT_BITS: u8 = P28_IN_AT_GEAR_POSITION | P28_IN_AT_GEAR_DRIVE_3 | P28_IN_AT_GEAR_DRIVE_4;
+
+    #[test]
+    fn an_automatic_car_in_d3_has_the_d3_switch_alone() {
+        let mut bus = Bus::new();
+        let mut s = stock();
+        s.gearbox = Gearbox::Automatic;
+        apply_switches(&mut bus, &s, &Switches { d3: true, ..Switches::default() });
+        assert_ne!(bus.p28_input_port & P28_IN_AT_GEAR_DRIVE_3, 0);
+        assert_eq!(bus.p28_input_port & P28_IN_AT_GEAR_DRIVE_4, 0);
+        assert_eq!(bus.p28_input_port & P28_IN_AT_GEAR_POSITION, 0);
+    }
 
     #[test]
     fn an_automatic_car_is_in_park_or_neutral_out_of_gear_and_in_d4_in_gear() {

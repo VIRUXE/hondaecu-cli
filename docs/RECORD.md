@@ -76,6 +76,7 @@ read is refused with its number.
 | `starter` | the starter is turning |
 | `ac` | A/C requested (only on a car with `ac = yes`) |
 | `in_gear` | an automatic is in D4 (park/neutral without it); nothing on a manual |
+| `d3` | an automatic is in gear with the selector in D3 instead of D4 (implies `in_gear`); nothing on a manual |
 | `brake` | the brake pedal is pressed |
 | `service_connector` | the service connector is jumpered |
 
