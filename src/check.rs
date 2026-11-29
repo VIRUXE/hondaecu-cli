@@ -98,7 +98,7 @@ fn car_file_name(args: &Args) -> Option<String> {
 /// When no preset is named anywhere (`--car`, the file's `preset =` line, the
 /// question), the base is `stock-p30` if the resolved `ecu` is p30, from
 /// whichever source gave it, else `stock-p28-manual`.
-fn build_setup(args: &Args, chosen_preset: Option<&str>) -> Result<Setup, String> {
+pub(crate) fn build_setup(args: &Args, chosen_preset: Option<&str>) -> Result<Setup, String> {
     let named_preset = named_preset(args);
     let file_text = match (&args.car, named_preset) {
         (Some(path), None) => {
@@ -134,7 +134,7 @@ fn build_setup(args: &Args, chosen_preset: Option<&str>) -> Result<Setup, String
 }
 
 /// A board that was not described is assumed to be set up for the car's gearbox.
-fn settle_board_gearbox(setup: &mut Setup) {
+pub(crate) fn settle_board_gearbox(setup: &mut Setup) {
     if !setup.given.contains("board_gearbox") {
         setup.board_gearbox = setup.gearbox.clone();
     }

@@ -627,6 +627,9 @@ $ hondaecu-cli
 Honda OBD1 ECU (OKI MSM66207) Emulator & Testing CLI
 Usage:
 ...
+  hondaecu-cli record <rom.bin> <out.csv> [options]         Run a drive and write what the ROM did every 10 ms as CSV
+      options: --drive <file>  --ram <a,b,c-d>  --ram-summary <file>  --pc-summary <file>
+               and --ecu, --board-gearbox, --car, --set as for check
   hondaecu-cli datalog <rom.bin> [port]                     Start live serial datalogging TCP server (Port 38400)
   hondaecu-cli replay <rom.bin> <log.csv|preset> [out.csv]  Replay CSV datalog / engine scenario through ECU
   hondaecu-cli interactive <rom.bin>                        Launch interactive simulation REPL console
@@ -636,6 +639,42 @@ Usage:
       modes: ramwatch <a,..> | pcwatch <p,..> | pccount <p,..> | pchist [n] | snap <lo> <hi> | exec <lo> <hi> | injcount
 ...
 ```
+
+### record: the numbers of a drive
+
+Runs the drive `check` runs, or one you describe in a file, and writes one
+line for every 10 ms of ECU time: injector pulse widths, where the ignition
+output rose and fell on the crank and for how long, the idle valve duty, the
+board's output ports and any RAM bytes you name. It is made for comparing two
+images on the same drive: change a table, record both, and see what moved.
+
+```text
+$ hondaecu-cli record P28-230.bin drive.csv --ram C1,A7,236
+ROM note: ignored 1 extra byte at the end (00h)
+Recorded 7050 lines, 70.5 s of ECU time over 9 legs, to drive.csv
+```
+
+A line of it, from the warm idle (the header first):
+
+```text
+t,leg,rpm,map_kpa,tps_pct,ect_c,iat_c,vbatt,o2_v,speed_kmh,inj1_us,inj2_us,inj3_us,inj4_us,inj_opens,ign_falls,ign_rise_deg,ign_fall_deg,ign_low_us,ign_high_us,iacv_duty_pct,port_b,port_c,breaks,ram_0C1,ram_0A7,ram_236
+15.00,warm idle,800,35.0,0.0,88.0,25.0,14.20,0.45,0.0,2762,2765,2763,2772,285,283,173.7,151.9,4545,32956,25.3,4B,42,0,35,45,38
+```
+
+A drive file has one leg per line, `name; seconds; settings`:
+
+```text
+cranking;  1.5;  rpm=300 map=90 starter
+pull;      12;   rpm=2000..8800 map=98 tps=100 speed=100 in_gear
+```
+
+Two more files can be asked for, each with one block per leg: `--ram-summary`
+(the least, greatest, mean and last value of every RAM byte) and
+`--pc-summary` (how many times each instruction ran). The first shows which
+RAM a changed table reaches, the second which code a drive reaches.
+
+The columns, the drive file, the two summaries and what the inputs really
+present to the ROM are in [`docs/RECORD.md`](docs/RECORD.md).
 
 ### disasm: read the code
 
@@ -982,7 +1021,7 @@ hondaecu-cli/
 ├── README.md
 ├── LICENSE
 ├── .cargo/config.toml   # default ROM paths for the opt-in tests, the `test-rom` alias
-├── docs/                # CHECK.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md
+├── docs/                # CHECK.md, RECORD.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md
 │   └── img/             # README screenshots and the captures they are drawn from
 ├── tests/fixtures/      # p28_dasm662.tsv, the decoder ground truth
 ├── tools/
@@ -996,6 +1035,7 @@ hondaecu-cli/
     ├── knock.rs         # the P30 box's knock board on FC1
     ├── bench.rs         # the ECU box on a bench: run log, settling, lamp edges
     ├── script.rs        # the fixed driving script and what it observes
+    ├── record.rs        # `record`: a drive written out slice by slice as CSV
     ├── blink.rs         # reads fault codes from the lamp's blinks
     ├── verdict.rs       # three-state lines and the verdict
     ├── report.rs        # text and JSON report
@@ -1025,6 +1065,8 @@ hondaecu-cli/
 - [`docs/CHECK.md`](docs/CHECK.md): everything `check` does: the script, the
   rule behind every line, the car settings and which are modelled, the
   assumptions, the trace, and results on real ROMs.
+- [`docs/RECORD.md`](docs/RECORD.md): `record`: the drive file, every column,
+  what the scripted inputs present to the ROM, the RAM summary.
 - [`docs/SCENARIOS.md`](docs/SCENARIOS.md): `replay` presets and CSV inputs,
   and the line between an injected condition and what the ROM did.
 - [`docs/CPU_CORE.md`](docs/CPU_CORE.md): the MSM66207 core: decoding,

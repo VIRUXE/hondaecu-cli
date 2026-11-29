@@ -84,9 +84,9 @@ pub struct RunResult {
 }
 
 /// Coolant temperature in every stage but `cold idle`.
-const WARM_ECT_CELSIUS: f64 = 88.0;
+pub const WARM_ECT_CELSIUS: f64 = 88.0;
 /// The stage whose start opens the fault-code read window.
-const CODE_READ_OUT: &str = "code read-out";
+pub const CODE_READ_OUT: &str = "code read-out";
 /// An opening followed by this many engine cycles without another is where
 /// fuel stopped.
 const FUEL_STOP_CYCLES: f64 = 2.0;

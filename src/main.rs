@@ -11,6 +11,7 @@ mod knock;
 mod bench;
 mod blink;
 mod script;
+mod record;
 mod verdict;
 mod report;
 mod why;
@@ -50,6 +51,9 @@ fn print_usage() {
     println!("      options: --ecu p28|p30  --board-gearbox manual|automatic  --car <preset|file>");
     println!("               --set key=value  --report <file>  --no-prompt  --no-why   (`test` does the same)");
     println!("      exit status: 0 worth burning, 1 do not burn, 2 bad command line or file, 3 could not tell");
+    println!("  hondaecu-cli record <rom.bin> <out.csv> [options]         Run a drive and write what the ROM did every 10 ms as CSV");
+    println!("      options: --drive <file>  --ram <a,b,c-d>  --ram-summary <file>  --pc-summary <file>");
+    println!("               and --ecu, --board-gearbox, --car, --set as for check");
     println!("  hondaecu-cli datalog <rom.bin> [port]                     Start live serial datalogging TCP server (Port 38400)");
     println!("  hondaecu-cli replay <rom.bin> <log.csv|preset> [out.csv]  Replay CSV datalog / engine scenario through ECU");
     println!("  hondaecu-cli interactive <rom.bin>                        Launch interactive simulation REPL console");
@@ -66,6 +70,7 @@ fn print_usage() {
     println!("  ./hondaecu-cli replay P28-230.bin dyno-pull");
     println!("  ./hondaecu-cli check P28-230.bin");
     println!("  ./hondaecu-cli check P28-230.bin --car stock-p28-automatic --set knock_sensor=no --no-prompt");
+    println!("  ./hondaecu-cli record P28-230.bin drive.csv --ram C1,A7,236");
     println!("  ./hondaecu-cli interactive P28-230.bin");
 }
 
@@ -112,6 +117,10 @@ fn main() {
                 &mut io::stdout(),
                 &mut io::stderr(),
             );
+            process::exit(status);
+        }
+        "record" => {
+            let status = record::run(&args[1..], &mut io::stdout(), &mut io::stderr());
             process::exit(status);
         }
         "interactive" | "repl" => {
