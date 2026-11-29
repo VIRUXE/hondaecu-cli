@@ -428,6 +428,32 @@ mod tests {
         assert!(matches!(bench.log.settling(12.0), Settling::ResetsLater { .. }));
     }
 
+    /// ROM 230 reads the level of P4.6 at 0x450F and sets `21Ah.6` only on a
+    /// low. The board holds the pin high, so the bit stays clear; a pin held
+    /// low reaches the ROM, which it did not while the read gave the latch.
+    /// The check runs only while RAM ADh is below 12h: at idle (09h), not
+    /// with the engine stopped (FFh).
+    #[test]
+    #[cfg_attr(not(feature = "p28-rom"), ignore = "needs the stock P28 ROM: enable feature p28-rom")]
+    fn stock_p28_reads_the_level_of_p4_6() {
+        let run = |pin_low: bool| {
+            let mut bench = Bench::from_file(&crate::fixtures::p28_rom_path()).unwrap();
+            EngineState::new().sync_sensors_to_bus(&mut bench.bus);
+            bench.engine.rpm = 0.0;
+            bench.run(3.0);
+            bench.engine.rpm = 800.0;
+            if pin_low {
+                bench.bus.port_pins[crate::bus::PORT4] &= !(1 << crate::bus::P28_P4_INJECTOR_MONITOR);
+            }
+            let mut checked = false;
+            bench.run_observed(6.0, |b| checked |= b.cpu.pc == 0x450F);
+            assert!(checked, "the check at 0x450F ran");
+            bench.bus.ram[0x21A] & 0x40 != 0
+        };
+        assert!(!run(false), "the board's level: high");
+        assert!(run(true), "a low pin sets 21Ah.6");
+    }
+
     #[test]
     fn run_advances_ecu_time_by_the_requested_amount() {
         let mut bench = Bench::new(&rom_with(&[0xCB, 0xFE]));
