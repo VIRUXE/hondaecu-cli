@@ -3,9 +3,9 @@
 //! Ostrich 1.0, Ostrich 2.0, and both Demons share this framing. Pages are 256
 //! bytes. One frame carries at most 16 pages (4096 bytes).
 
-use crate::error::{Error, Result};
-use crate::frame::{checksum, with_checksum};
-use crate::transport::{self, Port};
+use super::error::{Error, Result};
+use super::frame::{checksum, with_checksum};
+use super::transport::{self, Port};
 
 /// Emulation memory, in bytes. 4 Mbit.
 pub const SIZE: usize = 0x8_0000;

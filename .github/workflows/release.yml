@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag like v0.2.0 builds the program for each platform and attaches
-# the archives to the GitHub release of that tag (creating it if needed).
+# the archives, each with a .sha256 file, to the GitHub release of that tag
+# (creating it if needed).
 # "Run workflow" on a branch does the same build and packaging as a dry run:
 # the archives are kept as workflow artifacts and nothing is released.
 on:
@@ -56,6 +57,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # serialport, used by `moates`, links libudev on Linux.
+      - name: Install Linux serial dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
+
       - name: Run tests
         run: cargo test --release --target ${{ matrix.target }}
 
@@ -79,13 +85,29 @@ jobs:
           cp "target/${{ matrix.target }}/release/hondaecu-cli" README.md LICENSE "dist/${{ steps.version.outputs.name }}/"
           tar -czf "${{ steps.version.outputs.name }}.tar.gz" -C dist "${{ steps.version.outputs.name }}"
 
+      # One <archive>.sha256 per archive, in the format `sha256sum -c` reads.
+      - name: Checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          for archive in "${{ steps.version.outputs.name }}".zip "${{ steps.version.outputs.name }}".tar.gz; do
+            [ -f "$archive" ] || continue
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+          done
+
       - name: Keep the archive as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.version.outputs.name }}
           path: |
             ${{ steps.version.outputs.name }}.zip
+            ${{ steps.version.outputs.name }}.zip.sha256
             ${{ steps.version.outputs.name }}.tar.gz
+            ${{ steps.version.outputs.name }}.tar.gz.sha256
           if-no-files-found: error
 
       - name: Attach the archive to the GitHub release
@@ -94,4 +116,6 @@ jobs:
         with:
           files: |
             ${{ steps.version.outputs.name }}.zip
+            ${{ steps.version.outputs.name }}.zip.sha256
             ${{ steps.version.outputs.name }}.tar.gz
+            ${{ steps.version.outputs.name }}.tar.gz.sha256

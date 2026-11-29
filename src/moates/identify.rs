@@ -1,8 +1,8 @@
 //! `VV` identity and the 115200 → 921600 speed-up.
 
-use crate::error::{Error, Result, io_to_error};
-use crate::frame::{self, with_checksum};
-use crate::transport::{self, FALLBACK_BAUD, IDENTIFY_TIMEOUT, NATIVE_BAUD, Port};
+use super::error::{Error, Result, io_to_error};
+use super::frame::{self, with_checksum};
+use super::transport::{self, FALLBACK_BAUD, IDENTIFY_TIMEOUT, NATIVE_BAUD, Port};
 
 /// Which command set a `VV` reply selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -28,6 +28,7 @@ mod exec;
 mod interactive;
 mod replay;
 mod datalog_server;
+mod moates;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
@@ -62,6 +63,9 @@ fn print_usage() {
     println!("  hondaecu-cli disasm <rom.bin> [addr] [count]              Disassemble ROM instructions from target address");
     println!("  hondaecu-cli trace <rom.bin> <mode> <rpm> <secs> [args]   Emit runtime trace for Python analysis");
     println!("      modes: ramwatch <a,..> | pcwatch <p,..> | pccount <p,..> | pchist [n] | snap <lo> <hi> | exec <lo> <hi> | injcount");
+    println!("  hondaecu-cli moates <command> [options]                   Talk to a Moates Ostrich, Demon or Burn1/Burn2 on its USB port");
+    println!("      commands: list | id | read | write | verify | bank get|set | burn read|write|verify|erase|blank");
+    println!("                | demon log | vendor [set]   (`hondaecu-cli moates --help` lists the options)");
     println!("  hondaecu-cli --version                                    Print the version");
     println!();
     println!("Presets for 'replay': dyno-pull, overrun-decel, accel-stomp, drag-pass, launch-control-2step, error-map-failure, error-ect-overheat, cold-start");
@@ -73,6 +77,8 @@ fn print_usage() {
     println!("  ./hondaecu-cli check P28-230.bin --car stock-p28-automatic --set knock_sensor=no --no-prompt");
     println!("  ./hondaecu-cli record P28-230.bin drive.csv --ram C1,A7,236");
     println!("  ./hondaecu-cli interactive P28-230.bin");
+    println!("  ./hondaecu-cli moates read -o ostrich.bin");
+    println!("  ./hondaecu-cli moates burn write --chip sst27sf512 -i P28-230.bin");
 }
 
 fn main() {
@@ -119,6 +125,9 @@ fn main() {
                 &mut io::stderr(),
             );
             process::exit(status);
+        }
+        "moates" => {
+            process::exit(moates::cli::run_from(&args[1..]));
         }
         "record" => {
             let status = record::run(&args[1..], &mut io::stdout(), &mut io::stderr());

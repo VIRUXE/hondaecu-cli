@@ -1,18 +1,18 @@
 # Moates frames this program sends
 
-The command bytes below are the ones `moates` puts on the wire. Checksums are an 8-bit wrapping sum of the bytes that precede them. The success byte is `O` (`0x4F`).
+The command bytes below are the ones `hondaecu-cli moates` puts on the wire. The code is in `src/moates/`; the commands are in [MOATES.md](MOATES.md). Checksums are an 8-bit wrapping sum of the bytes that precede them. The success byte is `O` (`0x4F`).
 
 ## Sources
 
 The vendor's sheet is the Moates Hardware Interfacing Guide v19 (2/11/10), linked from <https://shop.moates.net/pages/dev-hardware-interfacing-guide> as <https://static.moates.net/zips/firmware/protocols/Moates%20Hardware%20Protocols%20v19.zip>.
 
-A fetch of that zip on 2026-11-28 returned Cloudflare HTTP 522 (origin timeout). The bytes in this file are transcribed from clients that implement the same guide:
+A fetch of that zip on 2026-11-28 returned Cloudflare HTTP 522 (origin timeout). The bytes in this file are taken from clients that speak to the same devices:
 
 - Ostrich 2 memory, banks, and `NS`: <https://github.com/mstrand/ostrich2>
 - Burn1/Burn2 chip commands and the `S 00 S` speed-up: <https://github.com/keith-daigle/moates>
-- `VV` family bytes, the `S, 7` speed-up, and vendor set/reset: the eCtune client
+- `VV` family bytes, the `S, 7` speed-up, and vendor set/reset: what eCtune sends to the same devices
 
-The spreadsheet is not in this repository. 27C type bytes and the Ostrich 2 address-trace command stay unimplemented until that sheet, or a hardware report, names them.
+The spreadsheet is not in this repository either. 27C type bytes and the Ostrich 2 address-trace command stay unimplemented until that sheet, or a hardware report, names them.
 
 ## `VV`
 
@@ -69,7 +69,7 @@ Banks are 0 through 8. A set expects `O`. A get returns one byte.
 
 `bank set` sends I/O, then emulation, then saved.
 
-eCtune hardcodes 135 for a bank-0 I/O set. 135 is the sum of `B E 0`, and the sum of `B R 0` is 148. This client uses the running sum, which matches the other bank constants in that same client (217, 218, 149, 150).
+eCtune sends 135 as the checksum of a bank-0 I/O set. 135 is the sum of `B E 0`, and the sum of `B R 0` is 148. This program sends the running sum, which is what the other bank frames eCtune sends add up to (217, 218, 149, 150).
 
 ## Burn1 / Burn2
 
@@ -116,7 +116,7 @@ Setup is `D R`, then the payload, then a checksum, and the device answers `O`. T
 
 mask `0x0F`, baud divisor `0x17` (38400 in the vendor example), `0x00`, `0x05`, element count `0`. Element count 0 is ADC only.
 
-The vendor page shows a longer example whose last byte is `0x1F`. The sum of the bytes before it is `0xCB`, so that blob is not an 8-bit-sum frame and this client does not send it. `--setup` is how a real table is passed. The checksum is added here.
+The vendor page shows a longer example whose last byte is `0x1F`. The sum of the bytes before it is `0xCB`, so that blob is not an 8-bit-sum frame and this program does not send it. `--setup` is how a real table is passed. The checksum is added here.
 
 `d` (`0x64`) asks for one packet. The reply is the raw bytes, with no checksum. `--length` says how many to read. Honda channel numbers are not decoded.
 
@@ -126,5 +126,5 @@ The vendor page shows a longer example whose last byte is `0x1F`. The sum of the
 - Ostrich 2 address trace
 - APU1, QuarterHorse, RoadRunner, Hulog, Jaybird
 - HDR1 and F2E
-- The eCtune vendor key and the blank-serial `Nn` write
+- A keyed vendor mode and the blank-serial `Nn` write
 - A Neptune vendor byte, until a source names one

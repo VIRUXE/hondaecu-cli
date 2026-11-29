@@ -17,6 +17,11 @@ modelled box and car, the ROM boots, runs the engine's outputs and keeps the
 check-engine light off, and when the light stays on, where in the ROM it was
 switched on.
 
+When the ROM is ready, the same program puts it on the hardware:
+`hondaecu-cli moates` reads and writes a Moates Ostrich or Demon emulator and
+reads, burns and verifies chips in a Moates Burn1 or Burn2. See
+[Moates hardware](#moates-hardware).
+
 ![A stock P28 ROM: worth burning](docs/img/check-pass.svg)
 
 ![A P28 ROM in a car with no ELD and a one-wire oxygen sensor: do not burn, codes 20 and 41](docs/img/check-fail.svg)
@@ -38,6 +43,7 @@ it. A line holding only `...` marks output cut for the picture; the indented
 - [Reading a report](#reading-a-report)
 - [What it does not tell you](#what-it-does-not-tell-you)
 - [Other commands](#other-commands)
+- [Moates hardware](#moates-hardware)
 - [Building and testing](#building-and-testing)
 - [How the emulator is built](#how-the-emulator-is-built)
 - [Fault code names](#fault-code-names)
@@ -812,12 +818,40 @@ compatibility and real-time pacing are not guaranteed.
 
 ---
 
+## Moates hardware
+
+`hondaecu-cli moates` talks to a Moates Ostrich (1.0 and 2.0), Demon
+(original and Demon II), Burn1 or Burn2 on its FTDI USB serial port: read and
+write the emulator's memory and its banks, and read, burn, verify, erase and
+blank-check a chip in the burner.
+
+```bash
+hondaecu-cli moates id                                          # which device, which firmware
+hondaecu-cli moates read -o emulator.bin                        # save an Ostrich or Demon's memory
+hondaecu-cli moates burn write --chip sst27sf512 -i my-rom.bin  # burn a chip
+```
+
+With one Moates device plugged in, no port needs naming; `--port COM3` (or
+`--port /dev/ttyUSB0`) picks one when there are several.
+`hondaecu-cli moates --help` lists the commands, and `--help` after any of
+them its options.
+
+This part has not yet been run against a device: its tests drive an
+in-memory port. [`docs/MOATES.md`](docs/MOATES.md) has every command, the
+chips, a bench checklist and how to report what a device did;
+[`docs/MOATES_PROTOCOL.md`](docs/MOATES_PROTOCOL.md) has the bytes on the
+wire.
+
+---
+
 ## Building and testing
 
 You only need this to work on the code, or to run it on a computer the
 [releases](https://github.com/VIRUXE/hondaecu-cli/releases) have no file for.
-It needs [Rust](https://www.rust-lang.org/tools/install) and nothing else. The
-code targets the current stable Rust (1.100 or newer), and the releases are
+It needs [Rust](https://www.rust-lang.org/tools/install), and on Linux also
+`pkg-config` and the libudev headers for the serial port used by
+`moates` (`sudo apt-get install pkg-config libudev-dev` on Debian and Ubuntu).
+The code targets the current stable Rust (1.100 or newer), and the releases are
 built with it; `rustup update stable` brings an older install up to date.
 
 ```bash
@@ -885,7 +919,7 @@ git push origin main v0.2.0
 The release workflow (`.github/workflows/release.yml`) refuses a tag that
 does not match `Cargo.toml`, runs the tests, builds the program for Windows,
 Linux and Mac, and attaches the three archives to the GitHub release of that
-tag. Running the workflow by hand from the Actions page does the same build
+tag, each with a `.sha256` file holding its SHA-256. Running the workflow by hand from the Actions page does the same build
 without releasing anything.
 
 Tag a new version when a user would get a different result from it: a ROM's
@@ -1021,7 +1055,8 @@ hondaecu-cli/
 ├── README.md
 ├── LICENSE
 ├── .cargo/config.toml   # default ROM paths for the opt-in tests, the `test-rom` alias
-├── docs/                # CHECK.md, RECORD.md, SERIAL.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md
+├── docs/                # CHECK.md, RECORD.md, SERIAL.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md,
+│   │                    # MOATES.md, MOATES_PROTOCOL.md
 │   └── img/             # README screenshots and the captures they are drawn from
 ├── tests/fixtures/      # p28_dasm662.tsv, the decoder ground truth
 ├── tools/
@@ -1055,7 +1090,18 @@ hondaecu-cli/
     ├── replay.rs        # `replay`: CSV logs and scenarios
     ├── datalog_server.rs # `datalog`: experimental TCP server
     ├── interactive.rs   # `interactive`: the REPL shell
-    └── dtc.rs           # fault code names
+    ├── dtc.rs           # fault code names
+    └── moates/          # `moates`: Ostrich, Demon and Burn1/Burn2 over USB serial
+        ├── cli.rs       # its command line
+        ├── identify.rs  # `VV` and the speed-up to 921600 baud
+        ├── emulator.rs  # Ostrich and Demon memory and banks
+        ├── burner.rs    # Burn1/Burn2 chips
+        ├── demon.rs     # Demon onboard logger
+        ├── vendor.rs    # vendor id and serial
+        ├── frame.rs     # checksums
+        ├── transport.rs # the serial port and the in-memory port the tests use
+        ├── error.rs
+        └── tests.rs     # wire-level tests against the in-memory port
 ```
 
 ---
@@ -1077,10 +1123,15 @@ hondaecu-cli/
   injectors, and how the emulator was made to follow it.
 - [`docs/P28_ARCHITECTURE.md`](docs/P28_ARCHITECTURE.md): memory map,
   analog front end, boot traces, interrupt vectors.
+- [`docs/MOATES.md`](docs/MOATES.md): `moates`: every command, the port, the
+  chips, the vendor id, a bench checklist.
+- [`docs/MOATES_PROTOCOL.md`](docs/MOATES_PROTOCOL.md): the frames `moates`
+  sends to an Ostrich, a Demon and a Burn1/Burn2, and where each comes from.
 
 ---
 
 ## License
 
 This is free and unencumbered software released into the public domain under
-[The Unlicense](LICENSE).
+[The Unlicense](LICENSE), except `src/moates/`, which came from moates-cli and
+stays under its [BSD 3-Clause License](src/moates/LICENSE).

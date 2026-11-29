@@ -1,26 +1,24 @@
-//! Command-line control for a Moates Burn1, Burn2, Ostrich, or Demon.
-
-#![forbid(unsafe_code)]
+//! `hondaecu-cli moates`: command-line control for a Moates Burn1, Burn2,
+//! Ostrich, or Demon.
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
-use moates::burner::{self, Chip, ERASE_WAIT};
-use moates::demon::{self, DEFAULT_ADC_MASK};
-use moates::emulator::{self, Banks};
-use moates::error::{Error, Result};
-use moates::identify::{self, Identity};
-use moates::transport::{self, Port, TRANSFER_TIMEOUT};
-use moates::vendor::{self, VendorRecord};
+use super::burner::{self, Chip, ERASE_WAIT};
+use super::demon::{self, DEFAULT_ADC_MASK};
+use super::emulator::{self, Banks};
+use super::error::{Error, Result};
+use super::identify::{self, Identity};
+use super::transport::{self, Port, TRANSFER_TIMEOUT};
+use super::vendor::{self, VendorRecord};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "moates",
-    version,
+    bin_name = "hondaecu-cli moates",
     about = "Talk to a Moates Burner, Ostrich, or Demon",
     arg_required_else_help = true
 )]
@@ -198,12 +196,17 @@ enum VendorCommand {
     },
 }
 
-fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+/// Run `hondaecu-cli moates ...`. `args[0]` is the word `moates`.
+///
+/// Returns the exit status: 0 on success, 1 when the device or a file
+/// fails. A bad command line prints clap's message and exits with 2, and
+/// `--help` prints the help and exits with 0, as clap does.
+pub fn run_from(args: &[String]) -> i32 {
+    match run(Cli::parse_from(args)) {
+        Ok(()) => 0,
         Err(error) => {
             eprintln!("error: {error}");
-            ExitCode::from(1)
+            1
         }
     }
 }
@@ -459,7 +462,7 @@ fn require_emulator(identity: &Identity) -> Result<()> {
 }
 
 fn require_family(identity: &Identity, ok: bool, need: &str) -> Result<()> {
-    if identity.family == moates::identify::Family::Unknown {
+    if identity.family == super::identify::Family::Unknown {
         return Err(Error::usage(format!(
             "unrecognized identity {}",
             format_raw(&identity.raw)
