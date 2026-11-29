@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 
-use crate::emulator::compare_at;
-use crate::error::{Error, Result};
-use crate::frame::{checksum, with_checksum};
-use crate::transport::{self, Port};
+use super::emulator::compare_at;
+use super::error::{Error, Result};
+use super::frame::{checksum, with_checksum};
+use super::transport::{self, Port};
 
 /// How long to wait after an erase before reading `O`. Tests pass [`Duration::ZERO`].
 pub const ERASE_WAIT: Duration = Duration::from_secs(1);

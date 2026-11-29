@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
-use crate::error::{Error, Result, io_to_error};
-use crate::frame;
+use super::error::{Error, Result, io_to_error};
+use super::frame;
 
 /// FTDI USB vendor id. Ostrich, Demon, and Burn1/Burn2 enumerate as this.
 pub const FTDI_VID: u16 = 0x0403;

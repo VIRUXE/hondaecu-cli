@@ -11,8 +11,9 @@ jobs:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - name: Checkout repository
@@ -20,6 +21,11 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      # serialport, used by `moates`, links libudev on Linux.
+      - name: Install Linux serial dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
 
       - name: Run Cargo Check
         run: cargo check --verbose
@@ -88,6 +94,10 @@ jobs:
       - name: Set up Rust toolchain
         if: steps.fixtures.outputs.features != ''
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux serial dependencies
+        if: steps.fixtures.outputs.features != ''
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
 
       - name: Run ROM-backed tests
         if: steps.fixtures.outputs.features != ''

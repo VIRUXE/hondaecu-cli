@@ -1,6 +1,6 @@
-name: Hardware report
-description: What a Burner, Ostrich, or Demon actually did
-title: "[hardware] "
+name: Moates hardware report
+description: What a Burner, Ostrich, or Demon did with hondaecu-cli moates
+title: "[moates] "
 labels: ["hardware"]
 body:
   - type: input
@@ -13,8 +13,8 @@ body:
   - type: textarea
     id: id-output
     attributes:
-      label: moates id output
-      description: Paste the output of `moates id`.
+      label: hondaecu-cli moates id output
+      description: Paste the output of `hondaecu-cli moates id`.
       render: text
     validations:
       required: true
@@ -22,7 +22,7 @@ body:
     id: command
     attributes:
       label: Command
-      description: The moates command you ran, including flags.
+      description: The hondaecu-cli moates command you ran, including flags.
       render: text
     validations:
       required: true

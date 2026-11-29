@@ -4,8 +4,8 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["VIRUXE"]
-description = "A high-performance OKI MSM66207 virtual CPU emulator and ROM testing suite in Rust for Honda OBD1 ECUs"
-license = "Unlicense"
+description = "A high-performance OKI MSM66207 virtual CPU emulator and ROM testing suite in Rust for Honda OBD1 ECUs, with control of Moates Ostrich, Demon and Burn1/Burn2 hardware"
+license = "Unlicense AND BSD-3-Clause"
 repository = "https://github.com/VIRUXE/hondaecu-cli"
 readme = "README.md"
 keywords = ["honda", "ecu", "p28", "oki66207", "emulator"]
@@ -29,3 +29,12 @@ erm-rom = []
 p72-rom = []
 
 [dependencies]
+# The `moates` command: clap for its command line, serialport for the FTDI
+# virtual COM port (on Linux this links libudev), thiserror for its errors.
+# The emulator commands use none of them.
+clap = { version = "4", features = ["derive"] }
+serialport = "4"
+thiserror = "2"
+
+[dev-dependencies]
+pretty_assertions = "1"

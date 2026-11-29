@@ -2,15 +2,15 @@
 
 use std::time::Duration;
 
-use moates::burner::{
+use super::burner::{
     self, Chip, erase_header, image_offset, program, read_request, transfer_header, write_request,
 };
-use moates::demon::{self, adc_setup};
-use moates::emulator::{self, saved_set_frame};
-use moates::frame::{checksum, with_checksum};
-use moates::identify::{self, Family, Identity, speed_frame};
-use moates::transport::MemoryPort;
-use moates::vendor::{self, set_request};
+use super::demon::{self, adc_setup};
+use super::emulator::{self, saved_set_frame};
+use super::frame::{checksum, with_checksum};
+use super::identify::{self, Family, Identity, speed_frame};
+use super::transport::MemoryPort;
+use super::vendor::{self, set_request};
 use pretty_assertions::assert_eq;
 
 const SERIAL: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];

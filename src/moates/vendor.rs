@@ -8,10 +8,10 @@
 //!
 //! Writing a fresh serial (`Nn`) is intentionally absent.
 
-use crate::error::{Error, Result};
-use crate::frame::{checksum, with_checksum};
-use crate::identify::Family;
-use crate::transport::{self, Port};
+use super::error::{Error, Result};
+use super::frame::{checksum, with_checksum};
+use super::identify::Family;
+use super::transport::{self, Port};
 
 pub const VENDOR_NONE: u8 = 0;
 pub const VENDOR_ECTUNE: u8 = 1;

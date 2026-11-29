@@ -4,9 +4,9 @@
 //! `O`. Each later `d` returns one raw packet and no checksum. Honda channel
 //! decoding is left to the caller; this module prints nothing.
 
-use crate::error::{Error, Result};
-use crate::frame::with_checksum;
-use crate::transport::{self, Port};
+use super::error::{Error, Result};
+use super::frame::with_checksum;
+use super::transport::{self, Port};
 
 /// ADC mask used when the caller does not pass a setup payload.
 pub const DEFAULT_ADC_MASK: u8 = 0x0f;
