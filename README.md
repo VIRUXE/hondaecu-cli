@@ -1021,7 +1021,7 @@ hondaecu-cli/
 ├── README.md
 ├── LICENSE
 ├── .cargo/config.toml   # default ROM paths for the opt-in tests, the `test-rom` alias
-├── docs/                # CHECK.md, RECORD.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md
+├── docs/                # CHECK.md, RECORD.md, SERIAL.md, SCENARIOS.md, CPU_CORE.md, INJECTION.md, P28_ARCHITECTURE.md
 │   └── img/             # README screenshots and the captures they are drawn from
 ├── tests/fixtures/      # p28_dasm662.tsv, the decoder ground truth
 ├── tools/
@@ -1067,6 +1067,8 @@ hondaecu-cli/
   assumptions, the trace, and results on real ROMs.
 - [`docs/RECORD.md`](docs/RECORD.md): `record`: the drive file, every column,
   what the scripted inputs present to the ROM, the RAM summary.
+- [`docs/SERIAL.md`](docs/SERIAL.md): the serial port model, ROM 230's tester
+  protocol, and a request answered on the modelled box.
 - [`docs/SCENARIOS.md`](docs/SCENARIOS.md): `replay` presets and CSV inputs,
   and the line between an injected condition and what the ROM did.
 - [`docs/CPU_CORE.md`](docs/CPU_CORE.md): the MSM66207 core: decoding,
