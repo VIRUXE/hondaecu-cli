@@ -1,0 +1,36 @@
+name: Hardware report
+description: What a Burner, Ostrich, or Demon actually did
+title: "[hardware] "
+labels: ["hardware"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Burn1, Burn2, Ostrich 1.0, Ostrich 2.0, Demon, or Demon II
+    validations:
+      required: true
+  - type: textarea
+    id: id-output
+    attributes:
+      label: moates id output
+      description: Paste the output of `moates id`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The moates command you ran, including flags.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Result
+      description: What the command printed, or what the device did.
+      render: text
+    validations:
+      required: true
