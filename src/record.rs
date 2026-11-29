@@ -34,7 +34,7 @@ Usage: hondaecu-cli record <rom.bin> <out.csv> [options]
   --car <preset|file>                as for check
   --set key=value                    as for check; may be repeated
 A drive file has one leg per line: name; seconds; settings. A setting is input=value or
-input=from..to (rpm, map, tps, ect, iat, vbatt, o2, speed) or a switch (starter, ac, in_gear,
+input=from..to (rpm, map, tps, ect, iat, vbatt, o2, speed) or a switch (starter, ac, in_gear, d3,
 brake, service_connector) or serial=<hex bytes> (comma separated, a..b for a run of bytes),
 sent to the ECU's serial port at the start of the leg. rpm and map are required; see docs/RECORD.md.
 Exit status: 0 recorded, 1 the ROM stopped executing, 2 bad command line or unreadable file.";
@@ -164,6 +164,7 @@ pub fn parse_drive(text: &str) -> Result<Vec<Leg>, String> {
                     "starter" => leg.switches.starter = true,
                     "ac" => leg.switches.ac = true,
                     "in_gear" => leg.switches.in_gear = true,
+                    "d3" => leg.switches.d3 = true,
                     "brake" => leg.switches.brake = true,
                     "service_connector" => leg.switches.service_connector = true,
                     other => return Err(bad(format!("unknown switch \"{other}\""))),
