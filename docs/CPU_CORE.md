@@ -973,7 +973,7 @@ through the active LRB page, not plain address `N8`.
    simplified.
 7. Scenario names, DTC metadata, and synthetic evaluators are research aids,
    not firmware-level proof of a DTC, failsafe, calibration strategy, or
-   physical output. TCP datalog compatibility remains experimental.
+   physical output.
 8. Instruction timing is the manual's for every form in its Instruction
    List, on-chip and external, with these reservations:
    - **Interrupt entry is derived.** No available MSM66201/66207 document

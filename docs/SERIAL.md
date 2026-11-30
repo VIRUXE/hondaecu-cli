@@ -1,10 +1,11 @@
 # The serial port
 
 The MSM66207 has one serial port. The model (`src/uart.rs`) runs it in UART
-mode at the baud rate the ROM sets, and `record` can put bytes on its line
+mode at the baud rate the ROM sets. `record` can put bytes on its line
 (`serial=` in a drive) and write out what crossed it (`--serial-out`;
-docs/RECORD.md). This page says what is modelled, from where, and what the
-P30-type ROM 230 does with the port.
+docs/RECORD.md), and `serve` puts the line on a TCP socket while the ROM runs
+in real time ("Over TCP" below). This page says what is modelled, from where,
+and what the P30-type ROM 230 does with the port.
 
 ## Sources
 
@@ -53,7 +54,7 @@ P30-type ROM 230 does with the port.
   That is read from the ROM, not from a board trace (the Bomarc drawing does
   not show the serial pins). With a `serial=` setting in the drive the line
   is that wire, and the ECU receives every byte it sends at the moment the
-  byte ends.
+  byte ends. `serve` has the echo only with `--one-wire`.
 
 Not modelled: the generator counters and their overflow interrupts (IRQ
 bits 3 and 14; ROM 230 uses bit 3 as a software interrupt and does not
@@ -156,3 +157,97 @@ first request, 64 of 6B5C..6BDA and 64 of 6BDC..6C5A in the other two, so
 every entry from 6B5Ch to 6C5Ah. (The `idle` leg's reads by 0x2839 are the
 start-up checksum.) The six bytes at 6B56h..6B5Bh before the list are not
 read by command 20h.
+
+## Over TCP
+
+`hondaecu-cli serve <rom.bin> --tcp <port|host:port>` runs the ROM in real
+time, as `moates serve` does, and serves its serial line on a TCP socket. A
+program that would open the ECU's serial port connects there instead. The
+socket carries the line's bytes and nothing else: no framing, no baud rate to
+set. What is answered, and how, is the ROM's own serial code.
+
+```
+hondaecu-cli serve <rom.bin> --tcp <port|host:port> [--control <port|host:port>] [--one-wire]
+                             [--drive <file>] [--seconds <n>]
+                             [--ecu p28|p30] [--board-gearbox manual|automatic]
+                             [--car <preset-name|file>] [--set key=value]...
+```
+
+A bare port number listens on 127.0.0.1; port 0 takes a free port, and the
+first lines printed say which. Exit status: 0 stopped by `q` and Enter or by
+`--seconds`, 1 the ROM stopped executing, 2 a bad command line or a file that
+could not be read.
+
+**The line.** Bytes written to the socket go on the line back to back, each
+taking the byte time of the baud rate the ROM has set, and reach the ROM as
+"Receiving" above says. Bytes the ROM sends are written to the socket as
+their stop bits end. One program is served at a time; while none is
+connected the ECU sends to a line with nothing on it. The ECU runs in steps
+of 2 ms of its own time and does not run ahead of the clock, so a byte from
+the socket is on the line at most 2 ms after it arrives.
+
+**Two wires or one.** By default receive and transmit are two wires: the ECU
+does not hear itself, and the program gets only what the ECU sent. With
+`--one-wire` they are one: the ECU hears every byte it sends ("The echo"
+above) and the program gets every byte on the line in order, its own
+included, as an interface on a single-wire line would give them. ROM 230's
+tester protocol needs `--one-wire`.
+
+**The drive.** The ECU first runs the drive given with `--drive`
+(docs/RECORD.md, "The drive"), or key on for 2 s, cranking for 1.5 s and a
+warm idle at 800 rpm and 35 kPa, and then holds where the drive ended. A
+`serial=` setting in the drive is sent at the start of its leg, as in
+`record`.
+
+**The control channel.** With `--control` a second socket takes lines of
+text, each the settings of a drive leg: `rpm=3000 map=60 tps=20 ac`. The
+first line ends the drive, and from then on the inputs are what the lines
+say:
+
+- an input the line names takes the value given; one it does not name stays
+  as it is;
+- a switch (`starter`, `ac`, `in_gear`, `d3`, `brake`, `service_connector`)
+  is on when the line names it and off when it does not;
+- `from..to`, `shift` and `serial=` belong to drive files and are refused.
+
+Each line is answered with `ok`, or with `error:` and what was wrong, in
+which case nothing changed. Several programs may be connected at once. As in
+a drive the inputs are conditions given to the box: the engine speed is what
+the line says, whatever the ROM does with the fuel.
+
+### On ROM 230
+
+```
+> hondaecu-cli serve P28-230.bin --tcp 47811 --control 47812 --one-wire --seconds 14
+ROM note: ignored 1 extra byte at the end (00h)
+the ECU runs P28-230.bin; its serial line (one wire) is on TCP 127.0.0.1:47811
+the control channel is on TCP 127.0.0.1:47812
+type q and Enter to stop
+[   0.01 s] t    0.0 s  key on     rpm     0  map 100.0 kPa  injector 0 0 0 0 us
+[   0.46 s] control: 127.0.0.1:62155 connected
+[   0.46 s] serial line: 127.0.0.1:62154 connected
+[   3.00 s] t    3.0 s  cranking   rpm   300  map  90.0 kPa  injector 6890 6890 6891 6892 us
+[   6.00 s] t    6.0 s  idle       rpm   800  map  35.0 kPa  injector 2362 2363 2363 2365 us
+[   6.55 s] control: rpm=3000 map=60 tps=20
+[   7.00 s] t    7.0 s  control    rpm  3000  map  60.0 kPa  injector 3932 3920 3908 3909 us
+```
+
+A program on the two sockets wrote the request for entries 16 to 27, `20 05
+10 0C BF`, to the first at idle, then `rpm=3000 map=60 tps=20` to the second,
+and the request again. What it read from the first socket:
+
+```
+20 05 10 0C BF 00 0F 21 7D 2E 80 19 17 00 93 80 80 80 00 62
+20 05 10 0C BF 00 0F 21 7D 44 80 42 17 00 93 80 80 80 00 23
+```
+
+Its own five bytes come back first, the line being one wire. The reply at
+idle is byte for byte the one `record` wrote for the same request above. At
+3000 rpm two of the twelve RAM bytes differ (entries 18 and 20, RAM A3h and
+392h) and the checksum with them; both replies sum to 0. From the last byte
+written to the last byte read took 23 ms on this computer: 21 ms are the
+twenty bytes on the line at 1.056 ms each.
+
+The tests in `src/serve.rs` do the same on free ports with the ECU running
+as fast as the computer goes; the one that needs ROM 230 is behind the
+`p28-rom` feature.

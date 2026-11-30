@@ -36,7 +36,7 @@ the report says so in plain words: a `ROM note:` line under the header (for
 example `ROM note: ignored 1 extra byte at the end (FFh)`, `ignored 92 extra
 bytes at the end`, `used the upper half of a 64 KiB image (the lower half is
 blank)`) and a `rom_note` field in the JSON (`null` when there is none). The
-other commands (`trace`, `replay`, `run`, `disasm`, `interactive`, `datalog`)
+other commands (`trace`, `replay`, `run`, `disasm`, `interactive`, `serve`)
 print the same note once to stderr. The rule is one function, `bus::rom_image`.
 
 ### Describing the car

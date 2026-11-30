@@ -88,7 +88,8 @@ than once; the bytes go in the order written, back to back, each taking the
 byte time of the baud rate the ROM has set. A drive with any `serial=` has
 a tester on the line, and the line is one wire, so the ECU also hears every
 byte it sends; a drive without one has nothing on the line and runs exactly
-as before. docs/SERIAL.md has the model and ROM 230's request frame.
+as before. docs/SERIAL.md has the model and ROM 230's request frame, and
+`serve`, which puts the same line on a TCP socket.
 
 Inputs are those of `check`'s script (`wiring.rs`, `engine.rs`): they are
 conditions given to the box, not an engine that answers. The engine speed
