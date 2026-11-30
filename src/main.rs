@@ -28,7 +28,7 @@ mod operand;
 mod exec;
 mod interactive;
 mod replay;
-mod datalog_server;
+mod serve;
 mod moates;
 #[cfg(test)]
 mod fixtures;
@@ -45,7 +45,6 @@ use crate::interpreter::Interpreter;
 use crate::interrupts::InterruptController;
 use crate::interactive::InteractiveShell;
 use crate::replay::ReplayEngine;
-use crate::datalog_server::DatalogServer;
 
 fn print_usage() {
     println!("hondaecu-cli {} - Honda OBD1 ECU (OKI MSM66207) Emulator & Testing CLI", env!("CARGO_PKG_VERSION"));
@@ -57,7 +56,9 @@ fn print_usage() {
     println!("  hondaecu-cli record <rom.bin> <out.csv> [options]         Run a drive and write what the ROM did every 10 ms as CSV");
     println!("      options: --drive <file>  --ram <a,b,c-d>  --ram-summary <file>  --pc-summary <file>");
     println!("               and --ecu, --board-gearbox, --car, --set as for check");
-    println!("  hondaecu-cli datalog <rom.bin> [port]                     Start live serial datalogging TCP server (Port 38400)");
+    println!("  hondaecu-cli serve <rom.bin> --tcp <port> [options]       Run the ROM in real time with its serial line on a TCP socket");
+    println!("      options: --control <port>  --one-wire  --drive <file>  --seconds <n>");
+    println!("               and --ecu, --board-gearbox, --car, --set as for check");
     println!("  hondaecu-cli replay <rom.bin> <log.csv|preset> [out.csv]  Replay CSV datalog / engine scenario through ECU");
     println!("  hondaecu-cli interactive <rom.bin>                        Launch interactive simulation REPL console");
     println!("  hondaecu-cli run <rom.bin> [cycles] [rpm]                 Simulate ECU execution for N cycles");
@@ -72,7 +73,7 @@ fn print_usage() {
     println!("Presets for 'replay': dyno-pull, overrun-decel, accel-stomp, drag-pass, launch-control-2step, error-map-failure, error-ect-overheat, cold-start");
     println!();
     println!("Examples:");
-    println!("  ./hondaecu-cli datalog P28-230.bin 38400");
+    println!("  ./hondaecu-cli serve P28-230.bin --tcp 5555 --control 5556 --one-wire");
     println!("  ./hondaecu-cli replay P28-230.bin dyno-pull");
     println!("  ./hondaecu-cli check P28-230.bin");
     println!("  ./hondaecu-cli check P28-230.bin --car stock-p28-automatic --set knock_sensor=no --no-prompt");
@@ -94,14 +95,9 @@ fn main() {
             println!("hondaecu-cli {}", env!("CARGO_PKG_VERSION"));
         }
 
-        "datalog" | "server" => {
-            let rom_path = args.get(2).map(|s| s.as_str()).unwrap_or("P28-230.bin");
-            let port: u16 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(38400);
-
-            if let Err(e) = DatalogServer::start_server(rom_path, port) {
-                eprintln!("Error starting datalog server: {}", e);
-                process::exit(1);
-            }
+        "serve" => {
+            let status = serve::run(&args[1..], &mut io::stdout(), &mut io::stderr());
+            process::exit(status);
         }
 
         "replay" | "play" | "log" => {

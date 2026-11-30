@@ -138,6 +138,45 @@ fn parse_serial(value: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The settings of one leg, put into `leg`: `input=value`, `input=from..to`,
+/// `serial=<hex bytes>` or the name of a switch, separated by spaces. Returns
+/// whether `rpm` and `map` were among them.
+pub fn parse_settings(settings: &str, leg: &mut Leg) -> Result<(bool, bool), String> {
+    let (mut rpm, mut map) = (false, false);
+    for setting in settings.split_whitespace() {
+        let Some((input, value)) = setting.split_once('=') else {
+            match setting {
+                "starter" => leg.switches.starter = true,
+                "ac" => leg.switches.ac = true,
+                "in_gear" => leg.switches.in_gear = true,
+                "d3" => leg.switches.d3 = true,
+                "brake" => leg.switches.brake = true,
+                "service_connector" => leg.switches.service_connector = true,
+                "shift" => leg.shift = true,
+                other => return Err(format!("unknown switch \"{other}\"")),
+            }
+            continue;
+        };
+        if input == "serial" {
+            leg.serial.extend(parse_serial(value)?);
+            continue;
+        }
+        let range = parse_range(value).ok_or_else(|| format!("\"{value}\" is not a number or from..to"))?;
+        match input {
+            "rpm" => (leg.rpm, rpm) = (range, true),
+            "map" => (leg.map_kpa, map) = (range, true),
+            "tps" => leg.tps_pct = range,
+            "ect" => leg.ect_celsius = range,
+            "iat" => leg.iat_celsius = range,
+            "vbatt" => leg.vbatt_volts = range,
+            "o2" => leg.o2_volts = range,
+            "speed" => leg.speed_kmh = range,
+            other => return Err(format!("unknown input \"{other}\"")),
+        }
+    }
+    Ok((rpm, map))
+}
+
 /// A drive file: one leg per line, `name; seconds; settings`. `#` starts a
 /// comment and blank lines are skipped. A setting is `input=value`,
 /// `input=from..to` or the name of a switch. `rpm` and `map` must be given;
@@ -163,39 +202,7 @@ pub fn parse_drive(text: &str) -> Result<Vec<Leg>, String> {
             .filter(|s| s.is_finite() && *s >= SLICE_SECONDS)
             .ok_or_else(|| bad(format!("\"{seconds}\" is not a number of seconds of at least {SLICE_SECONDS}")))?;
         let mut leg = Leg::at_rest(name, seconds, (0.0, 0.0), (0.0, 0.0));
-        let (mut rpm, mut map) = (false, false);
-        for setting in settings.split_whitespace() {
-            let Some((input, value)) = setting.split_once('=') else {
-                match setting {
-                    "starter" => leg.switches.starter = true,
-                    "ac" => leg.switches.ac = true,
-                    "in_gear" => leg.switches.in_gear = true,
-                    "d3" => leg.switches.d3 = true,
-                    "brake" => leg.switches.brake = true,
-                    "service_connector" => leg.switches.service_connector = true,
-                    "shift" => leg.shift = true,
-                    other => return Err(bad(format!("unknown switch \"{other}\""))),
-                }
-                continue;
-            };
-            if input == "serial" {
-                leg.serial.extend(parse_serial(value).map_err(bad)?);
-                continue;
-            }
-            let range = parse_range(value)
-                .ok_or_else(|| bad(format!("\"{value}\" is not a number or from..to")))?;
-            match input {
-                "rpm" => (leg.rpm, rpm) = (range, true),
-                "map" => (leg.map_kpa, map) = (range, true),
-                "tps" => leg.tps_pct = range,
-                "ect" => leg.ect_celsius = range,
-                "iat" => leg.iat_celsius = range,
-                "vbatt" => leg.vbatt_volts = range,
-                "o2" => leg.o2_volts = range,
-                "speed" => leg.speed_kmh = range,
-                other => return Err(bad(format!("unknown input \"{other}\""))),
-            }
-        }
+        let (rpm, map) = parse_settings(settings, &mut leg).map_err(bad)?;
         if !rpm || !map {
             return Err(bad("a leg needs rpm and map".to_string()));
         }

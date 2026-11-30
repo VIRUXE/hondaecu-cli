@@ -244,4 +244,4 @@ not apply generically to digital switches and solenoids.
   ROM itself requires.
 - Stock-ROM tests require an external image; decoder ground truth is tracked,
   but mnemonic/length agreement does not certify execution or hardware.
-- TCP datalog compatibility and scenario/DTC conclusions remain experimental.
+- Scenario/DTC conclusions remain experimental.

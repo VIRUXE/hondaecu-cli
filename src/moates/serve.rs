@@ -189,7 +189,7 @@ pub fn default_drive() -> Vec<Leg> {
 }
 
 /// The last leg held where it ends, for ever.
-fn hold(leg: &Leg) -> Leg {
+pub fn hold(leg: &Leg) -> Leg {
     let end = |range: (f64, f64)| (range.1, range.1);
     Leg {
         rpm: end(leg.rpm),

@@ -636,7 +636,9 @@ Usage:
   hondaecu-cli record <rom.bin> <out.csv> [options]         Run a drive and write what the ROM did every 10 ms as CSV
       options: --drive <file>  --ram <a,b,c-d>  --ram-summary <file>  --pc-summary <file>
                and --ecu, --board-gearbox, --car, --set as for check
-  hondaecu-cli datalog <rom.bin> [port]                     Start live serial datalogging TCP server (Port 38400)
+  hondaecu-cli serve <rom.bin> --tcp <port> [options]       Run the ROM in real time with its serial line on a TCP socket
+      options: --control <port>  --one-wire  --drive <file>  --seconds <n>
+               and --ecu, --board-gearbox, --car, --set as for check
   hondaecu-cli replay <rom.bin> <log.csv|preset> [out.csv]  Replay CSV datalog / engine scenario through ECU
   hondaecu-cli interactive <rom.bin>                        Launch interactive simulation REPL console
   hondaecu-cli run <rom.bin> [cycles] [rpm]                 Simulate ECU execution for N cycles
@@ -807,14 +809,20 @@ ecu [0x21ED]> 0060: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 ecu [0x21ED]> Exiting emulator.
 ```
 
-### datalog: experimental TCP server
+### serve: the ECU's serial port on a TCP socket
 
 ```bash
-hondaecu-cli datalog P28-230.bin 38400
+hondaecu-cli serve P28-230.bin --tcp 5555 --control 5556 --one-wire
 ```
 
-Serves a datalogging protocol on a TCP port for protocol work. Client
-compatibility and real-time pacing are not guaranteed.
+Runs the ROM in real time and serves its serial line on a TCP socket: what a
+program writes there arrives at the ROM's serial routines at the baud rate
+the ROM set, and what the ROM sends comes back. No protocol is built in; the
+ROM answers, or does not. A second socket takes lines such as `rpm=3000
+map=60 tps=20` that set the engine speed, the load, the throttle and the
+other inputs while it runs. It is for trying a datalogging program, or the
+serial code of a ROM, with no ECU on the desk. See "Over TCP" in
+[`docs/SERIAL.md`](docs/SERIAL.md).
 
 ---
 
@@ -1097,7 +1105,8 @@ hondaecu-cli/
     ├── ppi82c55.rs      # the board's 82C55 peripheral interface
     ├── engine.rs        # engine and sensor signals
     ├── replay.rs        # `replay`: CSV logs and scenarios
-    ├── datalog_server.rs # `datalog`: experimental TCP server
+    ├── uart.rs          # the serial port in UART mode and the line a tester sits on
+    ├── serve.rs         # `serve`: the serial line on a TCP socket, inputs set over a second one
     ├── interactive.rs   # `interactive`: the REPL shell
     ├── dtc.rs           # fault code names
     └── moates/          # `moates`: Ostrich, Demon and Burn1/Burn2 over USB serial
@@ -1123,7 +1132,8 @@ hondaecu-cli/
 - [`docs/RECORD.md`](docs/RECORD.md): `record`: the drive file, every column,
   what the scripted inputs present to the ROM, the RAM summary.
 - [`docs/SERIAL.md`](docs/SERIAL.md): the serial port model, ROM 230's tester
-  protocol, and a request answered on the modelled box.
+  protocol, a request answered on the modelled box, and `serve`: the line on
+  a TCP socket.
 - [`docs/GEARBOX.md`](docs/GEARBOX.md): the automatic's D4 and D3 lines,
   what a P28-type ROM with its A/T controller option does with them during a
   shift, the `shift` drive setting, and ROM 304's torque reduction tables
