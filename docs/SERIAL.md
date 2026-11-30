@@ -160,18 +160,25 @@ read by command 20h.
 
 ## Over TCP
 
-`hondaecu-cli serve <rom.bin> --tcp <port|host:port>` runs the ROM in real
-time, as `moates serve` does, and serves its serial line on a TCP socket. A
-program that would open the ECU's serial port connects there instead. The
-socket carries the line's bytes and nothing else: no framing, no baud rate to
-set. What is answered, and how, is the ROM's own serial code.
+`hondaecu-cli serve <rom.bin> --line <port|host:port>` runs the ROM in real
+time and serves its serial line on a TCP socket. A program that would open
+the ECU's serial port connects there instead. The socket carries the line's
+bytes and nothing else: no framing, no baud rate to set. What is answered,
+and how, is the ROM's own serial code.
 
 ```
-hondaecu-cli serve <rom.bin> --tcp <port|host:port> [--control <port|host:port>] [--one-wire]
+hondaecu-cli serve <rom.bin> [--line <port|host:port>] [--one-wire] [--control <port|host:port>]
+                             [--ostrich <COMx|tty> | --ostrich-tcp <port|host:port>] [--save <file>]
                              [--drive <file>] [--seconds <n>]
                              [--ecu p28|p30] [--board-gearbox manual|automatic]
                              [--car <preset-name|file>] [--set key=value]...
 ```
+
+`serve` is one running ECU with what plugs into it: the serial line and the
+control channel described here, and an Ostrich 2.0 in the ROM socket
+(`--ostrich`, `--ostrich-tcp`, `--save`; docs/MOATES.md, "Emulated
+Ostrich"). At least one of `--line`, `--ostrich` and `--ostrich-tcp` must be
+given.
 
 A bare port number listens on 127.0.0.1; port 0 takes a free port, and the
 first lines printed say which. Exit status: 0 stopped by `q` and Enter or by
@@ -218,9 +225,10 @@ the line says, whatever the ROM does with the fuel.
 ### On ROM 230
 
 ```
-> hondaecu-cli serve P28-230.bin --tcp 47811 --control 47812 --one-wire --seconds 14
+> hondaecu-cli serve P28-230.bin --line 47811 --control 47812 --one-wire --seconds 14
 ROM note: ignored 1 extra byte at the end (00h)
-the ECU runs P28-230.bin; its serial line (one wire) is on TCP 127.0.0.1:47811
+the ECU runs P28-230.bin
+its serial line (one wire) is on TCP 127.0.0.1:47811
 the control channel is on TCP 127.0.0.1:47812
 type q and Enter to stop
 [   0.01 s] t    0.0 s  key on     rpm     0  map 100.0 kPa  injector 0 0 0 0 us
@@ -247,6 +255,40 @@ idle is byte for byte the one `record` wrote for the same request above. At
 392h) and the checksum with them; both replies sum to 0. From the last byte
 written to the last byte read took 23 ms on this computer: 21 ms are the
 twenty bytes on the line at 1.056 ms each.
+
+### With an Ostrich on the same ECU
+
+The line and the Ostrich are on one ECU, so what a tuning program writes
+shows in what a logging program then reads. With
+
+```
+> hondaecu-cli serve P28-230.bin --line 47821 --one-wire --ostrich-tcp 47823 --seconds 18 --save saved.bin
+```
+
+the request for entries 0 to 63, `20 05 00 40 9B`, was written to the line
+at 9 s, at idle. Then the low-cam fuel cell read at 800 rpm and 35 kPa, ROM
+`0x7051`, was raised from `87h` to `A7h` through the Ostrich, with the
+checksum filler at `0x7FFF` lowered to match (the change of docs/MOATES.md,
+"Trying it without a serial pair"), and the request written again four
+seconds later:
+
+```
+[   9.00 s] t    9.0 s  idle       rpm   800  map  35.0 kPa  injector 2263 2264 2265 2265 us
+[   9.44 s] Ostrich: ROM 0x7000..0x7FFF written (4096 bytes)
+[  10.00 s] t   10.0 s  idle       rpm   800  map  35.0 kPa  injector 2655 2657 2656 2656 us
+```
+
+Both replies are 67 bytes and sum to 0. Three of the 64 entries differ:
+
+| entry | RAM | before | after |
+|---|---|---|---|
+| 32 | 149h | 83 | 86 |
+| 37 | 390h | 37 | 92 |
+| 40 | 399h | 4F | 4D |
+
+What those RAM bytes hold is not worked out here; that they moved with the
+fuel cell and the injector pulse is the point. `saved.bin` differs from the
+ROM file at `0x7051` and `0x7FFF` only.
 
 The tests in `src/serve.rs` do the same on free ports with the ECU running
 as fast as the computer goes; the one that needs ROM 230 is behind the

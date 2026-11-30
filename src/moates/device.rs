@@ -1,6 +1,6 @@
 //! The device side of an Ostrich 2.0: what the emulator itself answers.
 //!
-//! `moates serve` puts this on a serial port or a TCP socket so a tuning
+//! `hondaecu-cli serve` puts this on a serial port or a TCP socket so a tuning
 //! program that talks to an Ostrich talks to the emulated ECU instead. The
 //! frames are the ones the client in this module sends (`emulator.rs`,
 //! `identify.rs`, `vendor.rs`) and the Ostrich 2.0 page of the Moates

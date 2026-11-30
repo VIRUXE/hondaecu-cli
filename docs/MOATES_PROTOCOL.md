@@ -122,7 +122,7 @@ The vendor page shows a longer example whose last byte is `0x1F`. The sum of the
 
 ## Device side
 
-`hondaecu-cli moates serve` answers these frames as an Ostrich 2.0 (`src/moates/device.rs`; the command is in [MOATES.md](MOATES.md), "Emulated Ostrich"). Every frame but `VV` ends in the 8-bit sum of the bytes before it; a frame whose sum is wrong is answered `?` and changes nothing. `?` is the sheet's reply for "failed checksum, failed command execution, or other failure".
+`hondaecu-cli serve --ostrich` answers these frames as an Ostrich 2.0 (`src/moates/device.rs`; the command is in [MOATES.md](MOATES.md), "Emulated Ostrich"). Every frame but `VV` ends in the 8-bit sum of the bytes before it; a frame whose sum is wrong is answered `?` and changes nothing. `?` is the sheet's reply for "failed checksum, failed command execution, or other failure".
 
 | Frame | Answer |
 | --- | --- |

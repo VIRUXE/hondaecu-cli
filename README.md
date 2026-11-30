@@ -636,8 +636,10 @@ Usage:
   hondaecu-cli record <rom.bin> <out.csv> [options]         Run a drive and write what the ROM did every 10 ms as CSV
       options: --drive <file>  --ram <a,b,c-d>  --ram-summary <file>  --pc-summary <file>
                and --ecu, --board-gearbox, --car, --set as for check
-  hondaecu-cli serve <rom.bin> --tcp <port> [options]       Run the ROM in real time with its serial line on a TCP socket
-      options: --control <port>  --one-wire  --drive <file>  --seconds <n>
+  hondaecu-cli serve <rom.bin> [options]                    Run the ROM in real time with what plugs into the ECU on sockets
+      options: --line <port> (its serial line)  --one-wire  --control <port> (set rpm, map, tps...)
+               --ostrich <COMx> | --ostrich-tcp <port> (an Ostrich 2.0 in its ROM socket)  --save <file>
+               --drive <file>  --seconds <n>
                and --ecu, --board-gearbox, --car, --set as for check
   hondaecu-cli replay <rom.bin> <log.csv|preset> [out.csv]  Replay CSV datalog / engine scenario through ECU
   hondaecu-cli interactive <rom.bin>                        Launch interactive simulation REPL console
@@ -809,20 +811,32 @@ ecu [0x21ED]> 0060: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 ecu [0x21ED]> Exiting emulator.
 ```
 
-### serve: the ECU's serial port on a TCP socket
+### serve: the running ECU, with what plugs into it on sockets
 
 ```bash
-hondaecu-cli serve P28-230.bin --tcp 5555 --control 5556 --one-wire
+hondaecu-cli serve P28-230.bin --line 5555 --control 5556 --one-wire --ostrich-tcp 5557
 ```
 
-Runs the ROM in real time and serves its serial line on a TCP socket: what a
-program writes there arrives at the ROM's serial routines at the baud rate
-the ROM set, and what the ROM sends comes back. No protocol is built in; the
-ROM answers, or does not. A second socket takes lines such as `rpm=3000
-map=60 tps=20` that set the engine speed, the load, the throttle and the
-other inputs while it runs. It is for trying a datalogging program, or the
-serial code of a ROM, with no ECU on the desk. See "Over TCP" in
-[`docs/SERIAL.md`](docs/SERIAL.md).
+Runs the ROM in real time, as the ECU in a car, and serves what a tuner
+plugs into that ECU. Each is optional, and all are on the same running ECU:
+
+- `--line`: the ECU's serial line on a TCP socket. What a program writes
+  there arrives at the ROM's serial routines at the baud rate the ROM set,
+  and what the ROM sends comes back. No protocol is built in; the ROM
+  answers, or does not.
+- `--control`: a socket that takes lines such as `rpm=3000 map=60 tps=20`,
+  which set the engine speed, the load, the throttle and the other inputs
+  while it runs.
+- `--ostrich <COMx>` or `--ostrich-tcp <port>`: an Ostrich 2.0 in the ROM
+  socket. A tuning program that talks to an Ostrich (TunerPro RT, or
+  `hondaecu-cli moates --tcp`) reads and writes the ROM while the engine
+  runs, and a change takes effect at the next instruction.
+
+It is for trying a datalogging program, a tuning program or the serial code
+of a ROM with no ECU on the desk: a fuel cell written through the Ostrich
+changes the injector pulse within the second and the values the serial line
+then reports. See "Over TCP" in [`docs/SERIAL.md`](docs/SERIAL.md) and
+"Emulated Ostrich" in [`docs/MOATES.md`](docs/MOATES.md).
 
 ---
 
@@ -844,13 +858,13 @@ With one Moates device plugged in, no port needs naming; `--port COM3` (or
 `hondaecu-cli moates --help` lists the commands, and `--help` after any of
 them its options.
 
-`hondaecu-cli moates serve my-rom.bin --port COM11` goes the other way: it
-is an Ostrich 2.0 with the emulated ECU running behind it, so a tuning
-program that talks to an Ostrich (TunerPro RT, or `hondaecu-cli moates`
-itself, also over `--tcp`) reads and writes the ROM while the engine idles,
-and a change takes effect at the next instruction. A serial program needs a
-virtual COM port pair such as com0com between the two; see "Emulated
-Ostrich" in [`docs/MOATES.md`](docs/MOATES.md).
+`hondaecu-cli serve my-rom.bin --ostrich COM11` goes the other way: it is
+an Ostrich 2.0 with the emulated ECU running behind it, so a tuning program
+that talks to an Ostrich (TunerPro RT, or `hondaecu-cli moates` itself over
+`--tcp`) reads and writes the ROM while the engine idles, and a change takes
+effect at the next instruction. A serial program needs a virtual COM port
+pair such as com0com between the two; see "Emulated Ostrich" in
+[`docs/MOATES.md`](docs/MOATES.md).
 
 This part has not yet been run against a device: its tests drive an
 in-memory port. [`docs/MOATES.md`](docs/MOATES.md) has every command, the
@@ -1106,7 +1120,7 @@ hondaecu-cli/
     ├── engine.rs        # engine and sensor signals
     ├── replay.rs        # `replay`: CSV logs and scenarios
     ├── uart.rs          # the serial port in UART mode and the line a tester sits on
-    ├── serve.rs         # `serve`: the serial line on a TCP socket, inputs set over a second one
+    ├── serve.rs         # `serve`: the running ECU with its serial line, a control channel and an Ostrich on sockets
     ├── interactive.rs   # `interactive`: the REPL shell
     ├── dtc.rs           # fault code names
     └── moates/          # `moates`: Ostrich, Demon and Burn1/Burn2 over USB serial
@@ -1133,7 +1147,7 @@ hondaecu-cli/
   what the scripted inputs present to the ROM, the RAM summary.
 - [`docs/SERIAL.md`](docs/SERIAL.md): the serial port model, ROM 230's tester
   protocol, a request answered on the modelled box, and `serve`: the line on
-  a TCP socket.
+  a TCP socket, with the inputs set over a second one.
 - [`docs/GEARBOX.md`](docs/GEARBOX.md): the automatic's D4 and D3 lines,
   what a P28-type ROM with its A/T controller option does with them during a
   shift, the `shift` drive setting, and ROM 304's torque reduction tables

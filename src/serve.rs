@@ -1,15 +1,22 @@
-//! The `serve` command: run a ROM in real time and put its serial line on a
-//! TCP socket.
+//! The `serve` command: run a ROM in real time, as the ECU in a car, with
+//! what plugs into that ECU on sockets.
 //!
-//! A program that talks to the ECU's serial port connects to the socket
-//! instead: every byte it writes goes on the line of the modelled UART
-//! (`uart.rs`) and arrives one byte time later, and every byte the ROM's own
-//! serial routines send comes back. Nothing of a protocol is known here; the
-//! ROM answers, or does not.
+//! - **The serial line** (`--line`). A program that talks to the ECU's serial
+//!   port connects to a TCP socket instead: every byte it writes goes on the
+//!   line of the modelled UART (`uart.rs`) and arrives one byte time later,
+//!   and every byte the ROM's own serial routines send comes back. Nothing of
+//!   a protocol is known here; the ROM answers, or does not.
+//! - **The control channel** (`--control`). A second socket takes lines of
+//!   text that set the inputs the engine and the car give the ECU (`rpm=3000
+//!   map=60 tps=20`), in the words of a drive file.
+//! - **An Ostrich 2.0** (`--ostrich`, `--ostrich-tcp`) in the ROM socket. A
+//!   tuning program reads and writes the ROM through it while the ECU runs,
+//!   and a write reaches the CPU at the next instruction (`moates/serve.rs`,
+//!   `moates/device.rs`).
 //!
-//! A second socket, the control channel, takes lines of text that set the
-//! inputs the engine and the car give the ECU (`rpm=3000 map=60 tps=20`), in
-//! the words of a drive file. See docs/SERIAL.md, "Over TCP".
+//! All of them are on the one running ECU, so a ROM change made through the
+//! Ostrich shows in what the serial line then reports. See docs/SERIAL.md,
+//! "Over TCP", and docs/MOATES.md, "Emulated Ostrich".
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,17 +30,21 @@ use std::time::{Duration, Instant};
 use crate::bench::Bench;
 use crate::car::Setup;
 use crate::check;
-use crate::moates::serve::{default_drive, hold, tcp_address};
+use crate::moates::device::Ostrich;
+use crate::moates::serve::{answer, open_serial, serve_tcp, tcp_address, Link, LiveRom};
 use crate::record::{self, Leg};
 use crate::wiring::{apply_engine, apply_static, Switches};
 
 pub const USAGE: &str = "\
-Usage: hondaecu-cli serve <rom.bin> --tcp <port|host:port> [options]
-  --tcp <port|host:port>             where the ECU's serial line is served; a bare port listens on 127.0.0.1
-  --control <port|host:port>         also listen here for lines that set the inputs, as in a drive file:
-                                     rpm=3000 map=60 tps=20 ac
-  --one-wire                         receive and transmit share one wire: the ECU hears what it sends,
+Usage: hondaecu-cli serve <rom.bin> [options]     at least one of --line, --ostrich, --ostrich-tcp
+  --line <port|host:port>            serve the ECU's serial line on this TCP socket; a bare port listens on 127.0.0.1
+  --one-wire                         the line's receive and transmit share one wire: the ECU hears what it sends,
                                      and the program on the socket hears what it sends too
+  --control <port|host:port>         listen here for lines that set the inputs, as in a drive file:
+                                     rpm=3000 map=60 tps=20 ac
+  --ostrich <COMx|tty>               be an Ostrich 2.0 in the ECU's ROM socket, on this serial port (921600 8N1)
+  --ostrich-tcp <port|host:port>     the same on a TCP socket, for `hondaecu-cli moates --tcp`
+  --save <file>                      on stopping, write the 32 KiB the ECU was running to this file
   --drive <file>                     the drive to run first (docs/RECORD.md); default: key on, cranking, a warm idle
   --seconds <n>                      stop after this much ECU time
   --ecu p28|p30                      as for check
@@ -44,6 +55,7 @@ The ECU runs in real time and holds the end of the drive until a control line ch
 A control line names the inputs that change; an input it does not name stays as it is, and the
 switches (starter, ac, in_gear, d3, brake, service_connector) are on when the line names them and
 off when it does not. Each line is answered with `ok` or `error: <why>`.
+A write through the Ostrich that lands in the ROM reaches the CPU at the next instruction.
 Type q and Enter to stop.
 Exit status: 0 stopped by q or --seconds, 1 the ROM stopped executing, 2 bad command line or unreadable file.";
 
@@ -57,9 +69,12 @@ const POLL: Duration = Duration::from_millis(50);
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Args {
     pub rom: String,
-    pub tcp: String,
+    pub line: Option<String>,
     pub control: Option<String>,
     pub one_wire: bool,
+    pub ostrich: Option<String>,
+    pub ostrich_tcp: Option<String>,
+    pub save: Option<String>,
     pub drive: Option<String>,
     pub seconds: Option<f64>,
     pub car: Option<String>,
@@ -69,13 +84,15 @@ pub struct Args {
 /// `args[0]` is the command name and is skipped.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args::default();
-    let mut tcp = None;
     let mut files = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
         match arg.as_str() {
-            "--tcp" => tcp = Some(value("--tcp")?),
+            "--line" => parsed.line = Some(value("--line")?),
+            "--ostrich" => parsed.ostrich = Some(value("--ostrich")?),
+            "--ostrich-tcp" => parsed.ostrich_tcp = Some(value("--ostrich-tcp")?),
+            "--save" => parsed.save = Some(value("--save")?),
             "--control" => parsed.control = Some(value("--control")?),
             "--one-wire" => parsed.one_wire = true,
             "--drive" => parsed.drive = Some(value("--drive")?),
@@ -104,7 +121,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         _ => return Err(format!("unexpected extra argument \"{}\"", files[1])),
     }
     parsed.rom = files.pop().unwrap_or_default();
-    parsed.tcp = tcp.ok_or("serve needs --tcp <port|host:port>, where the serial line is served")?;
+    if parsed.ostrich.is_some() && parsed.ostrich_tcp.is_some() {
+        return Err("--ostrich and --ostrich-tcp are the same Ostrich: give one of them".to_string());
+    }
+    if parsed.line.is_none() && parsed.ostrich.is_none() && parsed.ostrich_tcp.is_none() {
+        return Err("serve needs something to serve: --line, --ostrich or --ostrich-tcp".to_string());
+    }
     Ok(parsed)
 }
 
@@ -164,6 +186,38 @@ pub fn control_leg(line: &str, now: &Leg) -> Result<Leg, String> {
     Ok(leg)
 }
 
+/// The drive run when none is given: the key on, the starter, then a warm
+/// idle.
+pub fn default_drive() -> Vec<Leg> {
+    let cranking = Leg {
+        switches: Switches { starter: true, ..Default::default() },
+        ..Leg::at_rest("cranking", 1.5, (300.0, 300.0), (90.0, 90.0))
+    };
+    vec![
+        Leg::at_rest("key on", 2.0, (0.0, 0.0), (100.0, 100.0)),
+        cranking,
+        Leg::at_rest("idle", 1.0, (800.0, 800.0), (35.0, 35.0)),
+    ]
+}
+
+/// `leg` held where it ends, for ever.
+fn hold(leg: &Leg) -> Leg {
+    let end = |range: (f64, f64)| (range.1, range.1);
+    Leg {
+        rpm: end(leg.rpm),
+        map_kpa: end(leg.map_kpa),
+        tps_pct: end(leg.tps_pct),
+        ect_celsius: end(leg.ect_celsius),
+        iat_celsius: end(leg.iat_celsius),
+        vbatt_volts: end(leg.vbatt_volts),
+        o2_volts: end(leg.o2_volts),
+        speed_kmh: end(leg.speed_kmh),
+        serial: Vec::new(),
+        seconds: f64::INFINITY,
+        ..leg.clone()
+    }
+}
+
 /// Why `Server::run` returned.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ended {
@@ -180,9 +234,10 @@ pub struct Server {
     rom: Vec<u8>,
     setup: Setup,
     legs: Vec<Leg>,
-    line: TcpListener,
+    line: Option<TcpListener>,
     control: Option<TcpListener>,
     one_wire: bool,
+    ostrich: Option<OstrichEnd>,
     seconds: Option<f64>,
     /// False only in tests: the ECU then runs as fast as the computer can.
     pub real_time: bool,
@@ -192,6 +247,12 @@ pub struct Server {
     pub say: Say,
 }
 
+/// Where a program reaches the emulated Ostrich.
+enum OstrichEnd {
+    Serial(Link),
+    Tcp(TcpListener),
+}
+
 fn listen(text: &str, what: &str) -> Result<TcpListener, String> {
     let address = tcp_address(text);
     let listener = TcpListener::bind(&address).map_err(|e| format!("cannot listen on {address} for {what}: {e}"))?;
@@ -199,12 +260,17 @@ fn listen(text: &str, what: &str) -> Result<TcpListener, String> {
     Ok(listener)
 }
 
+fn shown(listener: &TcpListener) -> String {
+    listener.local_addr().map_or_else(|_| "?".to_string(), |a| a.to_string())
+}
+
 impl Server {
-    /// Load the ROM, describe the car, read the drive and bind the sockets.
-    /// Returns the server and what was noted when the ROM file was read.
-    pub fn open(args: &Args) -> Result<(Server, Option<String>), String> {
+    /// Load the ROM, describe the car, read the drive and open the sockets.
+    /// Returns the server and what to tell the user: what was noted when the
+    /// ROM file was read, and where everything is served.
+    pub fn open(args: &Args) -> Result<(Server, Vec<String>), String> {
         let mut loader = Bench::from_file(&args.rom).map_err(|e| format!("cannot use ROM {}: {e}", args.rom))?;
-        let note = loader.rom_note.take();
+        let mut notes: Vec<String> = loader.rom_note.take().map(|note| format!("ROM note: {note}")).into_iter().collect();
         let car = check::Args { rom: args.rom.clone(), car: args.car.clone(), sets: args.sets.clone(), report: None, no_prompt: true, no_why: true };
         let mut setup = check::build_setup(&car, None)?;
         check::settle_board_gearbox(&mut setup);
@@ -215,8 +281,28 @@ impl Server {
             }
             None => default_drive(),
         };
-        let line = listen(&args.tcp, "the serial line")?;
+        let line = args.line.as_deref().map(|text| listen(text, "the serial line")).transpose()?;
         let control = args.control.as_deref().map(|text| listen(text, "the control channel")).transpose()?;
+        let ostrich = match (&args.ostrich, &args.ostrich_tcp) {
+            (Some(name), _) => {
+                let (where_, link) = open_serial(name).map_err(|e| e.to_string())?;
+                notes.push(format!("an Ostrich 2.0 in its ROM socket is on {where_}"));
+                Some(OstrichEnd::Serial(link))
+            }
+            (None, Some(text)) => {
+                let listener = listen(text, "the Ostrich")?;
+                notes.push(format!("an Ostrich 2.0 in its ROM socket is on TCP {}", shown(&listener)));
+                Some(OstrichEnd::Tcp(listener))
+            }
+            (None, None) => None,
+        };
+        notes.insert(notes.len() - usize::from(ostrich.is_some()), format!("the ECU runs {}", args.rom));
+        if let Some(listener) = &line {
+            notes.push(format!("its serial line ({}) is on TCP {}", if args.one_wire { "one wire" } else { "two wires" }, shown(listener)));
+        }
+        if let Some(listener) = &control {
+            notes.push(format!("the control channel is on TCP {}", shown(listener)));
+        }
         let server = Server {
             rom: loader.bus.rom.clone(),
             setup,
@@ -224,17 +310,26 @@ impl Server {
             line,
             control,
             one_wire: args.one_wire,
+            ostrich,
             seconds: args.seconds,
             real_time: true,
             quit: Arc::new(AtomicBool::new(false)),
             say: Arc::new(|text| eprintln!("{text}")),
         };
-        Ok((server, note))
+        Ok((server, notes))
     }
 
-    /// Where the serial line is served.
+    /// Where the serial line is served, when it is.
     pub fn line_address(&self) -> Option<SocketAddr> {
-        self.line.local_addr().ok()
+        self.line.as_ref().and_then(|listener| listener.local_addr().ok())
+    }
+
+    /// Where the Ostrich listens, when it is on a TCP socket.
+    pub fn ostrich_address(&self) -> Option<SocketAddr> {
+        match &self.ostrich {
+            Some(OstrichEnd::Tcp(listener)) => listener.local_addr().ok(),
+            _ => None,
+        }
     }
 
     /// Where the control channel listens, when there is one.
@@ -243,102 +338,158 @@ impl Server {
     }
 
     /// Run the ECU until `quit` is set, `--seconds` have passed or the ROM
-    /// stops executing.
-    pub fn run(self) -> Ended {
-        let Server { rom, setup, legs, line, control, one_wire, seconds, real_time, quit, say } = self;
+    /// stops executing with no Ostrich to mend it through. Returns why it
+    /// ended and the ROM image the ECU was running then.
+    pub fn run(self) -> (Ended, Vec<u8>) {
+        let Server { rom, setup, legs, line, control, one_wire, ostrich, seconds, real_time, quit, say } = self;
         let wire = Arc::new(Wire::default());
         let inputs = Arc::new(Inputs { changed: AtomicBool::new(false), leg: Mutex::new(hold(legs.last().expect("a drive has a leg"))) });
+        let live = Arc::new(LiveRom::default());
         let (to_socket, from_ecu) = mpsc::channel::<Vec<u8>>();
-        let client = Arc::new(Mutex::new(None::<TcpStream>));
+        let has_line = line.is_some();
+        let has_ostrich = ostrich.is_some();
 
-        let threads = [
+        let mut threads = Vec::new();
+        if let Some(listener) = line {
+            let client = Arc::new(Mutex::new(None::<TcpStream>));
             {
                 let (wire, client, quit, say) = (Arc::clone(&wire), Arc::clone(&client), Arc::clone(&quit), Arc::clone(&say));
-                thread::spawn(move || read_line_socket(&line, &wire, &client, &quit, &say))
-            },
-            {
-                let (client, quit) = (Arc::clone(&client), Arc::clone(&quit));
-                thread::spawn(move || write_line_socket(&from_ecu, &client, &quit))
-            },
-        ];
-        let control_thread = control.map(|listener| {
+                threads.push(thread::spawn(move || read_line_socket(&listener, &wire, &client, &quit, &say)));
+            }
+            let quit = Arc::clone(&quit);
+            threads.push(thread::spawn(move || write_line_socket(&from_ecu, &client, &quit)));
+        }
+        if let Some(listener) = control {
             let (inputs, quit, say) = (Arc::clone(&inputs), Arc::clone(&quit), Arc::clone(&say));
-            thread::spawn(move || accept_control(&listener, &inputs, &quit, &say))
-        });
-
-        let mut bench = Bench::new(&rom);
-        apply_static(&mut bench.bus, &setup);
-        apply_engine(&mut bench.engine, &setup);
-        bench.bus.uart.echo = one_wire;
+            threads.push(thread::spawn(move || accept_control(&listener, &inputs, &quit, &say)));
+        }
+        if let Some(end) = ostrich {
+            let (live, quit, say) = (Arc::clone(&live), Arc::clone(&quit), Arc::clone(&say));
+            let mut device = Ostrich::new(&rom);
+            threads.push(thread::spawn(move || {
+                let said = |text: String| say(format!("Ostrich: {text}"));
+                let result = match end {
+                    OstrichEnd::Serial(mut link) => answer(&mut link, &mut device, &live, &quit, &said),
+                    OstrichEnd::Tcp(listener) => serve_tcp(&listener, &mut device, &live, &quit, &said),
+                };
+                if let Err(e) = result {
+                    said(format!("line failed: {e}"));
+                }
+                // Without its line the Ostrich is gone, and the run with it.
+                quit.store(true, Ordering::Relaxed);
+            }));
+        }
 
         let started = Instant::now();
+        let wall = || started.elapsed().as_secs_f64();
         let steps_of = |leg: &Leg| if leg.seconds.is_finite() { (leg.seconds / STEP_SECONDS).round().max(1.0) as u64 } else { u64::MAX };
-        let mut waiting: VecDeque<Leg> = legs.into();
-        let mut leg = waiting.pop_front().expect("a drive has a leg");
-        let (mut step, mut steps) = (0, steps_of(&leg));
-        bench.bus.uart.send(&leg.serial);
-        let mut next_status = 0.0;
+        let mut image = rom;
+        // ECU time that passed before the last power-up, so the pacing and
+        // the times said carry on after one.
+        let mut offset = 0.0;
+        // The control channel has spoken: its inputs stand, also after a power-up.
+        let mut controlled = false;
         let mut behind_said = false;
-        let ended = loop {
-            if inputs.changed.swap(false, Ordering::AcqRel) {
-                // The control channel takes over: the rest of the drive is dropped.
-                leg = inputs.leg();
-                waiting.clear();
-                (step, steps) = (0, u64::MAX);
-            } else if step >= steps {
-                leg = waiting.pop_front().unwrap_or_else(|| hold(&leg));
-                (step, steps) = (0, steps_of(&leg));
+        let ended = 'power: loop {
+            let mut bench = Bench::new(&image);
+            apply_static(&mut bench.bus, &setup);
+            apply_engine(&mut bench.engine, &setup);
+            bench.bus.uart.echo = one_wire;
+            let mut waiting: VecDeque<Leg> = legs.clone().into();
+            let mut leg = waiting.pop_front().expect("a drive has a leg");
+            let (mut step, mut steps) = (0, steps_of(&leg));
+            if controlled {
+                inputs.changed.store(true, Ordering::Release);
+            } else {
                 bench.bus.uart.send(&leg.serial);
             }
-            let progress = if leg.seconds.is_finite() { step as f64 / steps as f64 } else { 0.0 };
-            record::set_inputs(&mut bench, &setup, &leg, progress);
-            let running = bench.run_observed(STEP_SECONDS, |b| {
-                if wire.waiting() {
-                    b.bus.uart.send(&wire.take());
+            let mut next_status = offset;
+            loop {
+                if inputs.changed.swap(false, Ordering::AcqRel) {
+                    // The control channel takes over: the rest of the drive is dropped.
+                    leg = inputs.leg();
+                    waiting.clear();
+                    (step, steps) = (0, u64::MAX);
+                    controlled = true;
+                } else if step >= steps {
+                    leg = waiting.pop_front().unwrap_or_else(|| hold(&leg));
+                    (step, steps) = (0, steps_of(&leg));
+                    bench.bus.uart.send(&leg.serial);
                 }
-                if !b.bus.uart.log.is_empty() {
-                    // On two wires the program hears the ECU only; on one it
-                    // hears every byte, its own included.
-                    let bytes: Vec<u8> = b.bus.uart.log.drain(..).filter(|byte| one_wire || byte.from_ecu).map(|byte| byte.byte).collect();
-                    if !bytes.is_empty() {
-                        let _ = to_socket.send(bytes);
+                let progress = if leg.seconds.is_finite() { step as f64 / steps as f64 } else { 0.0 };
+                record::set_inputs(&mut bench, &setup, &leg, progress);
+                let running = bench.run_observed(STEP_SECONDS, |b| {
+                    if live.waiting() {
+                        live.apply(&mut b.bus.rom);
+                    }
+                    if wire.waiting() {
+                        b.bus.uart.send(&wire.take());
+                    }
+                    if !b.bus.uart.log.is_empty() {
+                        // On two wires the program hears the ECU only; on one
+                        // it hears every byte, its own included.
+                        let bytes: Vec<u8> = b.bus.uart.log.drain(..).filter(|byte| one_wire || byte.from_ecu).map(|byte| byte.byte).collect();
+                        if has_line && !bytes.is_empty() {
+                            let _ = to_socket.send(bytes);
+                        }
+                    }
+                });
+                step += 1;
+                let now = offset + bench.seconds();
+                if now >= next_status {
+                    next_status = now.floor() + 1.0;
+                    let pulse = bench.bus.injector_last_pulse_us;
+                    say(format!(
+                        "t {now:6.1} s  {:<10} rpm {:5.0}  map {:5.1} kPa  injector {} {} {} {} us",
+                        leg.name, bench.engine.rpm, bench.engine.map_kpa, pulse[0], pulse[1], pulse[2], pulse[3]
+                    ));
+                }
+                if !running {
+                    let stop = bench.log.stop.as_ref().map_or_else(String::new, |(_, stop)| format!("{stop} at {now:.2} s, in \"{}\"", leg.name));
+                    image.clone_from(&bench.bus.rom);
+                    if !has_ostrich {
+                        break 'power Ended::Stopped(stop);
+                    }
+                    // The Ostrich goes on answering; a write mends the ROM.
+                    say(format!("the ECU stopped: {stop}. It powers up again on the next write."));
+                    loop {
+                        let waited = if real_time { wall() } else { now };
+                        if quit.load(Ordering::Relaxed) || seconds.is_some_and(|s| waited >= s) {
+                            break 'power Ended::Asked;
+                        }
+                        if live.waiting() {
+                            live.apply(&mut image);
+                            offset = waited;
+                            continue 'power;
+                        }
+                        thread::sleep(Duration::from_millis(10));
                     }
                 }
-            });
-            step += 1;
-            let now = bench.seconds();
-            if now >= next_status {
-                next_status = now.floor() + 1.0;
-                let pulse = bench.bus.injector_last_pulse_us;
-                say(format!(
-                    "t {now:6.1} s  {:<10} rpm {:5.0}  map {:5.1} kPa  injector {} {} {} {} us",
-                    leg.name, bench.engine.rpm, bench.engine.map_kpa, pulse[0], pulse[1], pulse[2], pulse[3]
-                ));
-            }
-            if !running {
-                let stop = bench.log.stop.as_ref().map(|(t, stop)| format!("{stop} at {t:.2} s, in \"{}\"", leg.name));
-                break Ended::Stopped(stop.unwrap_or_default());
-            }
-            if quit.load(Ordering::Relaxed) || seconds.is_some_and(|s| now >= s) {
-                break Ended::Asked;
-            }
-            if real_time {
-                // The ECU does not run ahead of the clock.
-                let ahead = now - started.elapsed().as_secs_f64();
-                if ahead > 0.0 {
-                    thread::sleep(Duration::from_secs_f64(ahead));
-                } else if ahead < -1.0 && !behind_said {
-                    behind_said = true;
-                    say(format!("note: this computer runs the ECU slower than real time ({:.1} s behind)", -ahead));
+                if quit.load(Ordering::Relaxed) || seconds.is_some_and(|s| now >= s) {
+                    if live.waiting() {
+                        live.apply(&mut bench.bus.rom);
+                    }
+                    image.clone_from(&bench.bus.rom);
+                    break 'power Ended::Asked;
+                }
+                if real_time {
+                    // The ECU does not run ahead of the clock.
+                    let ahead = now - wall();
+                    if ahead > 0.0 {
+                        thread::sleep(Duration::from_secs_f64(ahead));
+                    } else if ahead < -1.0 && !behind_said {
+                        behind_said = true;
+                        say(format!("note: this computer runs the ECU slower than real time ({:.1} s behind)", -ahead));
+                    }
                 }
             }
         };
         quit.store(true, Ordering::Relaxed);
         drop(to_socket);
-        for thread in threads.into_iter().chain(control_thread) {
+        for thread in threads {
             let _ = thread.join();
         }
-        ended
+        (ended, image)
     }
 }
 
@@ -442,28 +593,17 @@ pub fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
         return 0;
     }
     let opened = parse_args(args).map_err(|e| format!("{e}\n{USAGE}")).and_then(|args| Ok((Server::open(&args)?, args)));
-    let ((mut server, note), args) = match opened {
+    let ((mut server, notes), args) = match opened {
         Ok(opened) => opened,
         Err(e) => {
             let _ = writeln!(err, "{e}");
             return 2;
         }
     };
-    if let Some(note) = note {
-        let _ = writeln!(err, "ROM note: {note}");
+    for note in notes {
+        let _ = writeln!(err, "{note}");
     }
-    let shown = |address: Option<SocketAddr>| address.map_or_else(|| "?".to_string(), |a| a.to_string());
-    let _ = writeln!(
-        err,
-        "the ECU runs {}; its serial line ({}) is on TCP {}",
-        args.rom,
-        if args.one_wire { "one wire" } else { "two wires" },
-        shown(server.line_address())
-    );
-    if server.control.is_some() {
-        let _ = writeln!(err, "the control channel is on TCP {}", shown(server.control_address()));
-    }
-    let _ = writeln!(err, "type q and Enter to stop");
+    let _ = writeln!(err, "type q and Enter to stop{}", if args.save.is_some() { " and save" } else { "" });
     let started = Instant::now();
     server.say = Arc::new(move |text| eprintln!("[{:7.2} s] {text}", started.elapsed().as_secs_f64()));
     {
@@ -481,7 +621,19 @@ pub fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
             }
         });
     }
-    match server.run() {
+    let (ended, image) = server.run();
+    if let Some(path) = &args.save {
+        match std::fs::write(path, &image) {
+            Ok(()) => {
+                let _ = writeln!(err, "saved the ROM the ECU was running to {path}");
+            }
+            Err(e) => {
+                let _ = writeln!(err, "cannot write {path}: {e}");
+                return 2;
+            }
+        }
+    }
+    match ended {
         Ended::Asked => 0,
         Ended::Stopped(why) => {
             let _ = writeln!(err, "The ROM stopped executing: {why}");
@@ -502,7 +654,7 @@ mod tests {
     /// A server on free ports of this computer, running `rom` as fast as it
     /// goes and saying nothing.
     fn quiet_server(rom: &str, more: &[&str]) -> Server {
-        let mut args = strings(&["serve", rom, "--tcp", "0", "--control", "0"]);
+        let mut args = strings(&["serve", rom, "--line", "0", "--control", "0"]);
         args.extend(strings(more));
         let (mut server, _) = Server::open(&parse_args(&args).unwrap()).unwrap();
         server.real_time = false;
@@ -525,24 +677,31 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_needs_a_rom_and_a_socket() {
-        let args = parse_args(&strings(&["serve", "rom.bin", "--tcp", "5555", "--control", "5556", "--one-wire", "--seconds", "20", "--ecu", "p30", "--set", "knock_sensor=no"])).unwrap();
+    fn the_command_line_needs_a_rom_and_something_to_serve() {
+        let args = parse_args(&strings(&[
+            "serve", "rom.bin", "--line", "5555", "--control", "5556", "--one-wire", "--ostrich-tcp", "5557", "--save", "tuned.bin", "--seconds", "20", "--ecu", "p30", "--set", "knock_sensor=no",
+        ]))
+        .unwrap();
         assert_eq!(
             args,
             Args {
                 rom: "rom.bin".to_string(),
-                tcp: "5555".to_string(),
+                line: Some("5555".to_string()),
                 control: Some("5556".to_string()),
                 one_wire: true,
+                ostrich: None,
+                ostrich_tcp: Some("5557".to_string()),
+                save: Some("tuned.bin".to_string()),
                 drive: None,
                 seconds: Some(20.0),
                 car: None,
                 sets: vec![("ecu".to_string(), "p30".to_string()), ("knock_sensor".to_string(), "no".to_string())],
             }
         );
-        assert!(parse_args(&strings(&["serve", "rom.bin"])).unwrap_err().contains("--tcp"));
-        assert!(parse_args(&strings(&["serve", "--tcp", "5555"])).unwrap_err().contains("no ROM"));
-        assert!(parse_args(&strings(&["serve", "rom.bin", "--tcp", "1", "--seconds", "0"])).unwrap_err().contains("above 0"));
+        assert!(parse_args(&strings(&["serve", "rom.bin", "--control", "1"])).unwrap_err().contains("something to serve"));
+        assert!(parse_args(&strings(&["serve", "rom.bin", "--ostrich", "COM9", "--ostrich-tcp", "1"])).unwrap_err().contains("give one of them"));
+        assert!(parse_args(&strings(&["serve", "--line", "5555"])).unwrap_err().contains("no ROM"));
+        assert!(parse_args(&strings(&["serve", "rom.bin", "--line", "1", "--seconds", "0"])).unwrap_err().contains("above 0"));
     }
 
     #[test]
@@ -609,7 +768,7 @@ mod tests {
             line.write_all(&[0x20, 0x05, 0x10]).unwrap();
             assert_eq!(read_bytes(&mut line, 3), heard, "one wire: {one_wire}");
             quit.store(true, Ordering::Relaxed);
-            assert_eq!(running.join().unwrap(), Ended::Asked);
+            assert_eq!(running.join().unwrap().0, Ended::Asked);
         }
     }
 
@@ -627,7 +786,7 @@ mod tests {
         assert_eq!(answers.next().unwrap().unwrap(), "error: unknown switch \"headlights\"");
         quit.store(true, Ordering::Relaxed);
         drop(control);
-        assert_eq!(running.join().unwrap(), Ended::Asked);
+        assert_eq!(running.join().unwrap().0, Ended::Asked);
     }
 
     #[test]
@@ -635,8 +794,40 @@ mod tests {
         let mut bytes = vec![0xFFu8; 32768];
         (bytes[0], bytes[1], bytes[0x100]) = (0x00, 0x01, 0xB4);
         let rom = tempfile_path::Temp::with(&bytes);
-        let ended = quiet_server(rom.path(), &[]).run();
+        let (ended, _) = quiet_server(rom.path(), &[]).run();
         assert!(matches!(&ended, Ended::Stopped(why) if why.contains("undefined opcode") && why.contains("key on")), "{ended:?}");
+    }
+
+    /// One Ostrich frame, its checksum added when it has one, and its reply
+    /// of `count` bytes.
+    fn frame(ostrich: &mut TcpStream, bytes: &[u8], count: usize) -> Vec<u8> {
+        let mut framed = bytes.to_vec();
+        if bytes != b"VV" {
+            framed.push(bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
+        }
+        ostrich.write_all(&framed).unwrap();
+        read_bytes(ostrich, count)
+    }
+
+    #[test]
+    fn a_write_through_the_ostrich_mends_a_stopped_rom_and_the_ecu_powers_up_again() {
+        // B4h at the reset address is no instruction: the ECU stops at once.
+        let mut bytes = vec![0xFFu8; 32768];
+        (bytes[0], bytes[1], bytes[0x100], bytes[0x101]) = (0x00, 0x01, 0xB4, 0xFE);
+        let rom = tempfile_path::Temp::with(&bytes);
+        let server = quiet_server(rom.path(), &["--ostrich-tcp", "0"]);
+        let (address, quit) = (server.ostrich_address().unwrap(), Arc::clone(&server.quit));
+        let running = thread::spawn(move || server.run());
+        let mut ostrich = TcpStream::connect(address).unwrap();
+        assert_eq!(frame(&mut ostrich, b"VV", 3), [0x14, 0x04, 0x4F]);
+        // `W`, one byte, at emulator address 8100h = ROM 0100h: CBh makes
+        // the two bytes a jump to itself.
+        assert_eq!(frame(&mut ostrich, &[b'W', 1, 0x81, 0x00, 0xCB], 1), b"O");
+        thread::sleep(Duration::from_millis(100));
+        quit.store(true, Ordering::Relaxed);
+        let (ended, image) = running.join().unwrap();
+        assert_eq!(ended, Ended::Asked);
+        assert_eq!(image[0x100..0x102], [0xCB, 0xFE]);
     }
 
     /// ROM 230's tester request for entries 16 to 27 of its RAM list
@@ -691,7 +882,7 @@ mod tests {
             assert_ne!(driven[2..14], idle[2..14]);
 
             quit.store(true, Ordering::Relaxed);
-            assert_eq!(running.join().unwrap(), Ended::Asked);
+            assert_eq!(running.join().unwrap().0, Ended::Asked);
         }
     }
 }
