@@ -12,7 +12,6 @@ use super::demon::{self, DEFAULT_ADC_MASK};
 use super::emulator::{self, Banks};
 use super::error::{Error, Result};
 use super::identify::{self, Identity};
-use super::serve;
 use super::transport::{self, Port, TRANSFER_TIMEOUT};
 use super::vendor::{self, VendorRecord};
 
@@ -29,7 +28,7 @@ struct Cli {
     port: Option<String>,
 
     /// TCP address instead of a serial port: `host:port`, or a port number on
-    /// this computer. `serve` listens there; every other command connects.
+    /// this computer, where `hondaecu-cli serve --ostrich-tcp` listens.
     #[arg(long, global = true, conflicts_with = "port")]
     tcp: Option<String>,
 
@@ -92,36 +91,6 @@ enum Command {
     Vendor {
         #[command(subcommand)]
         action: Option<VendorCommand>,
-    },
-    /// Be an Ostrich 2.0 with the emulated ECU running a ROM behind it.
-    ///
-    /// A tuning program on the other end of --port (one side of a virtual COM
-    /// pair) or --tcp reads and writes the ROM while the ECU runs; a write
-    /// takes effect at the next instruction. Type q and Enter to stop.
-    Serve {
-        /// The ROM the ECU starts with. It sits at 0x8000..0xFFFF of bank 0.
-        rom: PathBuf,
-        /// The drive to run, as for `record`; its last leg is then held. Default: key on, crank, idle.
-        #[arg(long)]
-        drive: Option<PathBuf>,
-        /// Car preset or file, as for `check`.
-        #[arg(long)]
-        car: Option<String>,
-        /// key=value, as for `check`. May be repeated.
-        #[arg(long = "set", value_name = "KEY=VALUE")]
-        sets: Vec<String>,
-        /// p28 or p30, as for `check`.
-        #[arg(long)]
-        ecu: Option<String>,
-        /// manual or automatic, as for `check`.
-        #[arg(long)]
-        board_gearbox: Option<String>,
-        /// On stopping, write the 32 KiB the ECU was running to this file.
-        #[arg(long)]
-        save: Option<PathBuf>,
-        /// Stop after this many seconds.
-        #[arg(long)]
-        seconds: Option<f64>,
     },
 }
 
@@ -314,40 +283,6 @@ fn run(cli: Cli) -> Result<()> {
         Command::Burn { command } => {
             let (_name, port) = open(cli.port.as_deref())?;
             run_burn(port, command)
-        }
-        Command::Serve {
-            rom,
-            drive,
-            car,
-            sets,
-            ecu,
-            board_gearbox,
-            save,
-            seconds,
-        } => {
-            let mut pairs = Vec::new();
-            if let Some(ecu) = ecu {
-                pairs.push(("ecu".to_string(), ecu));
-            }
-            if let Some(gearbox) = board_gearbox {
-                pairs.push(("board_gearbox".to_string(), gearbox));
-            }
-            for setting in sets {
-                let (key, value) = setting
-                    .split_once('=')
-                    .ok_or_else(|| Error::usage(format!("--set needs key=value, got \"{setting}\"")))?;
-                pairs.push((key.to_string(), value.to_string()));
-            }
-            serve::run(serve::Options {
-                rom: &rom,
-                port: cli.port.as_deref(),
-                tcp: cli.tcp.as_deref(),
-                drive: drive.as_deref(),
-                car,
-                sets: pairs,
-                save: save.as_deref(),
-                seconds,
-            })
         }
         Command::Demon { command } => {
             let DemonCommand::Log {

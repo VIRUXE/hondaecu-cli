@@ -101,16 +101,17 @@ After a successful set, unplug the device, count to three, and plug it back in.
 
 ## Emulated Ostrich
 
-`hondaecu-cli moates serve` is the device end. It answers the Ostrich 2.0 frames on a serial port or a TCP socket, with the emulated ECU from `check` and `record` plugged into it, running a ROM in real time. A program that talks to an Ostrich reads the ROM and writes it while the engine runs, and a write reaches the CPU at the next instruction, as with a real emulator in the car. There is no car and no hardware: this is how a ROM change is tried end to end.
+`hondaecu-cli serve` with `--ostrich` or `--ostrich-tcp` is the device end. It answers the Ostrich 2.0 frames on a serial port or a TCP socket, with the emulated ECU from `check` and `record` plugged into it, running a ROM in real time. A program that talks to an Ostrich reads the ROM and writes it while the engine runs, and a write reaches the CPU at the next instruction, as with a real emulator in the car. There is no car and no hardware: this is how a ROM change is tried end to end.
 
 ```
-hondaecu-cli moates serve <rom.bin> (--port <COMx|tty> | --tcp <port|host:port>)
-                          [--drive <file>] [--car <preset|file>] [--set key=value]...
-                          [--ecu p28|p30] [--board-gearbox manual|automatic]
-                          [--save <file>] [--seconds <n>]
+hondaecu-cli serve <rom.bin> (--ostrich <COMx|tty> | --ostrich-tcp <port|host:port>)
+                   [--drive <file>] [--car <preset|file>] [--set key=value]...
+                   [--ecu p28|p30] [--board-gearbox manual|automatic]
+                   [--save <file>] [--seconds <n>]
 ```
 
-- `--port` opens a serial port at 921600 8N1. `--tcp` listens on a socket instead (a bare number is a port on this computer); one client at a time, and the next one finds the memory as the last left it.
+- `--ostrich` opens a serial port at 921600 8N1. `--ostrich-tcp` listens on a socket instead (a bare number is a port on this computer); one client at a time, and the next one finds the memory as the last left it.
+- The same command serves the ECU's serial line (`--line`) and takes the engine speed, the load and the other inputs over a control channel (`--control`): docs/SERIAL.md, "Over TCP". They are on the same running ECU, so a change written through the Ostrich shows in what the serial line reports.
 - `--drive` is a drive file as for `record` (docs/RECORD.md). It runs once and its last leg is then held where it ends. Without it the ECU gets 2 s with the key on, 1.5 s on the starter, then a warm idle (800 rpm, 35 kPa) until the program stops.
 - `--car`, `--set`, `--ecu` and `--board-gearbox` describe the car as for `check`.
 - `--save` writes the 32 KiB the ECU was running when the program stops. Type `q` and Enter to stop, or pass `--seconds`. Ctrl-C stops without saving.
@@ -134,7 +135,7 @@ The frames are described in [MOATES_PROTOCOL.md](MOATES_PROTOCOL.md), "Device si
 TunerPro RT talks to an Ostrich on a COM port, so it needs a virtual serial port pair: two COM ports joined by a null-modem cable in software. com0com is one (install it yourself; this program installs no driver). With the pair COM10 and COM11:
 
 ```
-hondaecu-cli moates serve P28-230.bin --port COM11 --save tuned.bin
+hondaecu-cli serve P28-230.bin --ostrich COM11 --save tuned.bin
 ```
 
 and point TunerPro RT's Ostrich 2.0 emulation at COM10. `serve` prints every write: one that reaches the ECU in ROM addresses, one that does not as `memory ... written, not the ECU's ROM` with its emulator addresses. If an upload from TunerPro shows up as the second kind, it put the image where the 28-pin socket does not read. A virtual pair passes the bytes whatever the baud, so the speed-up frame changes nothing on it but is answered as a device would.
@@ -146,7 +147,7 @@ This has not been run with TunerPro RT or with a virtual pair: there is no such 
 The client in this program reaches the same device over TCP with `--tcp`. This was run on 2026-11-29 with the stock P28 ROM 230, at idle. The low-cam fuel map cell at ROM `0x7051` (`87h`) is the one read at 800 rpm and 35 kPa; it was raised to `A7h`, and the ROM's checksum filler at `0x7FFF` lowered from `FFh` to `DFh` so the sum of the image stays 0. Both bytes are in the same 4 KiB, so one `ZW` frame carries both and the ECU never sees half of the change.
 
 ```
-> hondaecu-cli moates serve P28-230.bin --tcp 5555 --seconds 22 --save saved.bin
+> hondaecu-cli serve P28-230.bin --ostrich-tcp 5555 --seconds 22 --save saved.bin
 ```
 
 From another window, ten seconds in:
@@ -172,7 +173,7 @@ What `serve` printed (the connect and close lines of each command left out):
 ```
 t    9.0 s  idle       rpm   800  map  35.0 kPa  injector 2265 2263 2266 2265 us
 t   10.0 s  idle       rpm   800  map  35.0 kPa  injector 2258 2260 2261 2261 us
-[  10.11 s] ROM 0x7000..0x7FFF written (4096 bytes)
+[  10.11 s] Ostrich: ROM 0x7000..0x7FFF written (4096 bytes)
 t   11.0 s  idle       rpm   800  map  35.0 kPa  injector 2943 2938 2935 2947 us
 t   12.0 s  idle       rpm   800  map  35.0 kPa  injector 2872 2880 2879 2876 us
 t   14.0 s  idle       rpm   800  map  35.0 kPa  injector 2747 2747 2742 2754 us

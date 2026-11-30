@@ -56,8 +56,10 @@ fn print_usage() {
     println!("  hondaecu-cli record <rom.bin> <out.csv> [options]         Run a drive and write what the ROM did every 10 ms as CSV");
     println!("      options: --drive <file>  --ram <a,b,c-d>  --ram-summary <file>  --pc-summary <file>");
     println!("               and --ecu, --board-gearbox, --car, --set as for check");
-    println!("  hondaecu-cli serve <rom.bin> --tcp <port> [options]       Run the ROM in real time with its serial line on a TCP socket");
-    println!("      options: --control <port>  --one-wire  --drive <file>  --seconds <n>");
+    println!("  hondaecu-cli serve <rom.bin> [options]                    Run the ROM in real time with what plugs into the ECU on sockets");
+    println!("      options: --line <port> (its serial line)  --one-wire  --control <port> (set rpm, map, tps...)");
+    println!("               --ostrich <COMx> | --ostrich-tcp <port> (an Ostrich 2.0 in its ROM socket)  --save <file>");
+    println!("               --drive <file>  --seconds <n>");
     println!("               and --ecu, --board-gearbox, --car, --set as for check");
     println!("  hondaecu-cli replay <rom.bin> <log.csv|preset> [out.csv]  Replay CSV datalog / engine scenario through ECU");
     println!("  hondaecu-cli interactive <rom.bin>                        Launch interactive simulation REPL console");
@@ -67,13 +69,13 @@ fn print_usage() {
     println!("      modes: ramwatch <a,..> | pcwatch <p,..> | pccount <p,..> | pchist [n] | snap <lo> <hi> | exec <lo> <hi> | injcount");
     println!("  hondaecu-cli moates <command> [options]                   Talk to a Moates Ostrich, Demon or Burn1/Burn2 on its USB port");
     println!("      commands: list | id | read | write | verify | bank get|set | burn read|write|verify|erase|blank");
-    println!("                | demon log | vendor [set] | serve <rom.bin>   (`hondaecu-cli moates --help` lists the options)");
+    println!("                | demon log | vendor [set]   (`hondaecu-cli moates --help` lists the options)");
     println!("  hondaecu-cli --version                                    Print the version");
     println!();
     println!("Presets for 'replay': dyno-pull, overrun-decel, accel-stomp, drag-pass, launch-control-2step, error-map-failure, error-ect-overheat, cold-start");
     println!();
     println!("Examples:");
-    println!("  ./hondaecu-cli serve P28-230.bin --tcp 5555 --control 5556 --one-wire");
+    println!("  ./hondaecu-cli serve P28-230.bin --line 5555 --control 5556 --one-wire --ostrich-tcp 5557");
     println!("  ./hondaecu-cli replay P28-230.bin dyno-pull");
     println!("  ./hondaecu-cli check P28-230.bin");
     println!("  ./hondaecu-cli check P28-230.bin --car stock-p28-automatic --set knock_sensor=no --no-prompt");
