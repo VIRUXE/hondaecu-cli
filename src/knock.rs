@@ -74,12 +74,31 @@ const FRAME_NO_SENSOR: u16 = 0b01_0111;
 /// two of the ROM's passes, so no change is ever missed.
 pub const HEARTBEAT_HALF_PERIOD_CYCLES: u64 = crate::bus::CPU_HZ / 50;
 
+/// A healthy board's frame carrying knock level `level` (0..127, the ROM's
+/// knock retard in quarter degrees): the start bits, the level in `F0h` bits
+/// 9..15 (frame bits 5..11), and the two parity bits (frame bits 2 and 3,
+/// `F0h` bits 6 and 7) that make each lane even (0x0CAA..0x0CD0).
+pub fn frame_with_level(level: u8) -> u16 {
+    let mut frame = FRAME_HEALTHY | (u16::from(level & 0x7F) << 5);
+    let ones = |frame: u16, bits: &[u32]| bits.iter().filter(|&&b| (frame >> b) & 1 == 1).count();
+    if ones(frame, &[5, 7, 9, 11]) % 2 == 1 {
+        frame |= 1 << 3;
+    }
+    if ones(frame, &[4, 6, 8, 10]) % 2 == 1 {
+        frame |= 1 << 2;
+    }
+    frame
+}
+
 /// The board's view of the crank: CKP teeth since the last CYP edge.
 #[derive(Debug, Clone, Default)]
 pub struct KnockLink {
     teeth_since_cyp: Option<u32>,
     /// The pair on port A bits 0 and 1 until the next tooth.
     pair: u8,
+    /// The knock level a board with its sensor reports (0..127). The engine
+    /// model does not knock, so it is 0 unless a drive sets it.
+    pub level: u8,
 }
 
 impl KnockLink {
@@ -107,7 +126,7 @@ impl KnockLink {
         let frame = match board {
             KnockBoard::Absent => 0,
             KnockBoard::FittedNoSensor => FRAME_NO_SENSOR,
-            KnockBoard::FittedWithSensor => FRAME_HEALTHY,
+            KnockBoard::FittedWithSensor => frame_with_level(self.level),
         };
         self.pair = ((frame >> (2 * (k - 1))) & 0b11) as u8;
     }
@@ -175,6 +194,27 @@ mod tests {
         assert_eq!(w & 0x0100, 0x0100, "{w:04X}");
         assert_eq!(w >> 9, 0, "level");
         assert!(accepted(w), "{w:04X}");
+    }
+
+    #[test]
+    fn a_knock_level_lands_in_bits_9_to_15_with_good_parity() {
+        for level in [0u8, 1, 0x2A, 0x55, 0x7F] {
+            let mut link = KnockLink { level, ..Default::default() };
+            link.cyp();
+            for _ in 0..4 {
+                link.tooth(KnockBoard::FittedWithSensor);
+            }
+            let mut word: u16 = 0;
+            for _ in 0..6 {
+                link.tooth(KnockBoard::FittedWithSensor);
+                let a = link.port_a(KnockBoard::FittedWithSensor, 0);
+                word = (word >> 1) | (((a & 1) as u16) << 15);
+                word = (word >> 1) | ((((a >> 1) & 1) as u16) << 15);
+            }
+            assert_eq!(word >> 9, u16::from(level), "{word:04X}");
+            assert_eq!(word & 0x0100, 0, "no fault bit");
+            assert!(accepted(word), "{level:02X}: {word:04X}");
+        }
     }
 
     #[test]
