@@ -70,6 +70,7 @@ read is refused with its number.
 | `vbatt` | battery, volts | 14.2 |
 | `o2` | oxygen sensor, volts | 0.45 |
 | `speed` | road speed, km/h | 0 |
+| `d17` | volts a device drives on connector D17, the EGR lift sensor input (A/D channel 3) | the board's own level: the battery divider without an EGR sensor |
 
 | switch | meaning |
 |---|---|

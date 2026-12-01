@@ -10,7 +10,7 @@
 use std::io::Write;
 
 use crate::bench::Bench;
-use crate::bus::{CPU_HZ, RAM_SIZE};
+use crate::bus::{CPU_HZ, P28_ADC_EGR, RAM_SIZE};
 use crate::car::Setup;
 use crate::check;
 use crate::engine::EngineState;
@@ -55,6 +55,9 @@ pub struct Leg {
     pub vbatt_volts: (f64, f64),
     pub o2_volts: (f64, f64),
     pub speed_kmh: (f64, f64),
+    /// Volts a device drives on connector D17 (the EGR lift sensor input,
+    /// A/D channel 3). `None` leaves the pin as the board and `egr` have it.
+    pub d17_volts: Option<(f64, f64)>,
     pub switches: Switches,
     /// Bytes a tester puts on the serial line at the start of the leg.
     pub serial: Vec<u8>,
@@ -82,6 +85,7 @@ impl Leg {
             vbatt_volts: still(rest.vbatt_volts),
             o2_volts: still(rest.o2_volts),
             speed_kmh: still(0.0),
+            d17_volts: None,
             switches: Switches::default(),
             serial: Vec::new(),
             shift: false,
@@ -171,6 +175,7 @@ pub fn parse_settings(settings: &str, leg: &mut Leg) -> Result<(bool, bool), Str
             "vbatt" => leg.vbatt_volts = range,
             "o2" => leg.o2_volts = range,
             "speed" => leg.speed_kmh = range,
+            "d17" => leg.d17_volts = Some(range),
             other => return Err(format!("unknown input \"{other}\"")),
         }
     }
@@ -472,6 +477,11 @@ pub fn set_inputs(bench: &mut Bench, setup: &Setup, leg: &Leg, progress: f64) {
     engine.o2_volts = at(leg.o2_volts);
     engine.speed_kmh = at(leg.speed_kmh);
     bench.engine.sync_sensors_to_bus(&mut bench.bus);
+    // A device on D17 drives the pin through the board's series resistor; the
+    // A/D input draws no current, so the pin reads the device's voltage.
+    if let Some(volts) = leg.d17_volts {
+        bench.bus.adc_inputs[P28_ADC_EGR] = (at(volts) / 5.0 * 1023.0).round().clamp(0.0, 1023.0) as u16;
+    }
     apply_switches(&mut bench.bus, setup, &leg.switches);
     if leg.shift {
         gearbox::apply_shift_lines(&mut bench.bus, setup, gearbox::shift_lines(progress * leg.seconds));
@@ -854,6 +864,27 @@ mod tests {
         // Over: the selector, in D4, has the lines again.
         assert_eq!(lines(&mut bench, &legs[0], 1.5), P28_IN_AT_GEAR_DRIVE_4);
         assert_eq!(lines(&mut bench, &legs[1], 0.0), P28_IN_AT_GEAR_DRIVE_4);
+    }
+
+    #[test]
+    fn d17_drives_a_d_channel_3_and_without_it_the_board_level_stays() {
+        let legs = parse_drive("sweep; 4; rpm=3000 map=60 d17=0..5\nidle; 2; rpm=800 map=35").unwrap();
+        assert_eq!(legs[0].d17_volts, Some((0.0, 5.0)));
+        assert_eq!(legs[1].d17_volts, None);
+
+        let setup = Setup::preset("stock-p28-manual").unwrap();
+        let mut bench = Bench::new(&vec![0xFF; 32768]);
+        let ai3 = |bench: &mut Bench, leg: &Leg, progress: f64| {
+            set_inputs(bench, &setup, leg, progress);
+            bench.bus.adc_inputs[P28_ADC_EGR]
+        };
+        assert_eq!(ai3(&mut bench, &legs[0], 0.0), 0);
+        assert_eq!(ai3(&mut bench, &legs[0], 0.5), 512);
+        assert_eq!(ai3(&mut bench, &legs[0], 1.0), 1023);
+        // No device: the battery divider, as `sync_sensors_to_bus` has it.
+        let mut rest = Bench::new(&vec![0xFF; 32768]);
+        EngineState::new().sync_sensors_to_bus(&mut rest.bus);
+        assert_eq!(ai3(&mut bench, &legs[1], 0.0), rest.bus.adc_inputs[P28_ADC_EGR]);
     }
 
     #[test]
