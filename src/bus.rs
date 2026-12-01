@@ -544,7 +544,7 @@ pub struct Bus {
     /// 0..2 on every read (`drive_p28_feedback`), stepped by the CKP and CYP
     /// edges the board gets from the box.
     pub knock_board: KnockBoard,
-    knock: KnockLink,
+    pub knock: KnockLink,
     pub ac_clutch_active: bool,
     pub radiator_fan_active: bool,
     pub purge_solenoid_active: bool,

@@ -58,6 +58,9 @@ pub struct Leg {
     /// Volts a device drives on connector D17 (the EGR lift sensor input,
     /// A/D channel 3). `None` leaves the pin as the board and `egr` have it.
     pub d17_volts: Option<(f64, f64)>,
+    /// The knock level a P30 box's knock board reports (0..127), when the
+    /// setup has one with its sensor.
+    pub knock_level: (f64, f64),
     pub switches: Switches,
     /// Bytes a tester puts on the serial line at the start of the leg.
     pub serial: Vec<u8>,
@@ -86,6 +89,7 @@ impl Leg {
             o2_volts: still(rest.o2_volts),
             speed_kmh: still(0.0),
             d17_volts: None,
+            knock_level: still(0.0),
             switches: Switches::default(),
             serial: Vec::new(),
             shift: false,
@@ -176,6 +180,7 @@ pub fn parse_settings(settings: &str, leg: &mut Leg) -> Result<(bool, bool), Str
             "o2" => leg.o2_volts = range,
             "speed" => leg.speed_kmh = range,
             "d17" => leg.d17_volts = Some(range),
+            "knock" => leg.knock_level = range,
             other => return Err(format!("unknown input \"{other}\"")),
         }
     }
@@ -483,6 +488,7 @@ pub fn set_inputs(bench: &mut Bench, setup: &Setup, leg: &Leg, progress: f64) {
         bench.bus.adc_inputs[P28_ADC_EGR] = (at(volts) / 5.0 * 1023.0).round().clamp(0.0, 1023.0) as u16;
     }
     apply_switches(&mut bench.bus, setup, &leg.switches);
+    bench.bus.knock.level = at(leg.knock_level).round().clamp(0.0, 127.0) as u8;
     if leg.shift {
         gearbox::apply_shift_lines(&mut bench.bus, setup, gearbox::shift_lines(progress * leg.seconds));
     }
